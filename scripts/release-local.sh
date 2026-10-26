@@ -23,19 +23,13 @@ echo "Testing updater (version ${VER})..."
 (cd go && go vet ./... && go test ./...)
 
 echo "Testing analyzer..."
-(cd macos && swift test)
+(cd rust && cargo fmt -p promptscope-core -p promptscope-cli -- --check)
+(cd rust && cargo clippy -p promptscope-core -p promptscope-cli --all-targets -- -D warnings)
+(cd rust && cargo test -p promptscope-core -p promptscope-cli)
 
 echo "Building CLI..."
-MAIN="macos/Sources/promptscope-cli/main.swift"
-original_main="$(mktemp)"
-cp "$MAIN" "$original_main"
-restore_main() { cp "$original_main" "$MAIN"; rm -f "$original_main"; }
-trap restore_main EXIT
-perl -i -pe 's/^let releaseVersion = ".*"$/let releaseVersion = "'"$VER"'"/' "$MAIN"
-(cd macos && swift build -c release --product promptscope-cli)
-restore_main
-trap - EXIT
-CLI_BIN="$(cd macos && swift build -c release --show-bin-path)/promptscope-cli"
+PROMPTSCOPE_RELEASE_VERSION="$VER" cargo build --manifest-path rust/Cargo.toml --release -p promptscope-cli
+CLI_BIN="rust/target/release/promptscope"
 cp "$CLI_BIN" "${OUTDIR}/${CLI_ASSET}"
 chmod +x "${OUTDIR}/${CLI_ASSET}"
 
@@ -65,7 +59,7 @@ NOTES_FILE="$(mktemp)"
 cat > "$NOTES_FILE" <<NOTES
 Promptscope ${TAG}
 
-CLI that measures the prompt of Grok, Kiro, OMP, Pi, Devin and DSH sessions on this machine. It never sends a session anywhere.
+CLI that measures the prompt of Grok, Kiro, OMP, Pi, Devin, DSH, Claude Code, Codex, and Cursor sessions on this machine. It never sends a session anywhere.
 
 ## CLI
 

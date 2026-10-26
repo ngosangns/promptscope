@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://promptscope.dev/schemas/v1/api.json",
+  "title": "promptscope api",
+  "type": "object",
+  "required": [
+    "name",
+    "apiVersion",
+    "schemaVersion",
+    "version",
+    "commands",
+    "error",
+    "providers",
+    "report",
+    "privacy"
+  ],
+  "properties": {
+    "name": {
+      "const": "promptscope"
+    },
+    "apiVersion": {
+      "const": 1
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "version": {
+      "type": "string"
+    },
+    "commands": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "summary",
+          "mutates",
+          "destructive",
+          "flags"
+        ],
+        "properties": {
+          "summary": {
+            "type": "string"
+          },
+          "mutates": {
+            "type": "boolean"
+          },
+          "destructive": {
+            "type": "boolean"
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "output": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "description": "The error object schema, the same document as error.json."
+    },
+    "providers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "storage",
+          "detected",
+          "capabilities"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "storage": {
+            "type": "string"
+          },
+          "detected": {
+            "type": "boolean"
+          },
+          "capabilities": {
+            "type": "object",
+            "required": [
+              "systemPrompt",
+              "standingPrompt",
+              "promptTokens",
+              "contextWindow",
+              "skills",
+              "mcp",
+              "toolDefinitions",
+              "trajectory",
+              "trajectoryClock",
+              "subagents",
+              "steering"
+            ],
+            "properties": {
+              "systemPrompt": {
+                "type": "boolean"
+              },
+              "standingPrompt": {
+                "type": "boolean"
+              },
+              "promptTokens": {
+                "type": "boolean"
+              },
+              "contextWindow": {
+                "type": "boolean"
+              },
+              "skills": {
+                "type": "boolean"
+              },
+              "mcp": {
+                "type": "boolean"
+              },
+              "toolDefinitions": {
+                "type": "boolean"
+              },
+              "trajectory": {
+                "type": "boolean"
+              },
+              "trajectoryClock": {
+                "type": "boolean"
+              },
+              "subagents": {
+                "type": "boolean"
+              },
+              "steering": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "report": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "sections",
+        "entryKinds",
+        "exitCodes"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "entryKinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "exitCodes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "privacy": {
+      "type": "object",
+      "required": [
+        "default",
+        "textFields"
+      ],
+      "properties": {
+        "default": {
+          "const": "metadata"
+        },
+        "textFields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

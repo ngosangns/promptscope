@@ -16,11 +16,20 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go/go.mod
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
 
       - name: Test updater
         working-directory: go
         run: go vet ./... && go test ./...
 
-      - name: Test
-        working-directory: macos
-        run: swift test
+      - name: Test analyzer and CLI
+        working-directory: rust
+        run: |
+          cargo fmt -p promptscope-core -p promptscope-cli -- --check
+          cargo clippy -p promptscope-core -p promptscope-cli --all-targets -- -D warnings
+          cargo test -p promptscope-core -p promptscope-cli

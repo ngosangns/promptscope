@@ -1,6 +1,6 @@
 version: '3'
 
-# The analyzer and CLI live in macos/. The window is promptscope-gpui
+# The analyzer and CLI live in rust/. The window is promptscope-gpui
 # in the sibling repo ns-gpui.
 
 tasks:
@@ -17,9 +17,11 @@ tasks:
 
   cli:build:
     desc: Build the release promptscope CLI
-    dir: macos
     cmds:
-      - swift build -c release --product promptscope-cli
+      - |
+        set -eu
+        ver="$(tr -d '[:space:]' < VERSION)"
+        PROMPTSCOPE_RELEASE_VERSION="$ver" cargo build --manifest-path rust/Cargo.toml --release -p promptscope-cli
 
   cli:install:
     desc: Install the CLI to ~/.local/bin/promptscope
@@ -27,16 +29,8 @@ tasks:
       - |
         set -eu
         ver="$(tr -d '[:space:]' < VERSION)"
-        main="macos/Sources/promptscope-cli/main.swift"
-        original="$(mktemp)"
-        cp "$main" "$original"
-        restore() { cp "$original" "$main"; rm -f "$original"; }
-        trap restore EXIT
-        perl -i -pe 's/^let releaseVersion = ".*"$/let releaseVersion = "'"$ver"'"/' "$main"
-        (cd macos && swift build -c release --product promptscope-cli)
-        restore
-        trap - EXIT
-        bin="$(cd macos && swift build -c release --show-bin-path)/promptscope-cli"
+        PROMPTSCOPE_RELEASE_VERSION="$ver" cargo build --manifest-path rust/Cargo.toml --release -p promptscope-cli
+        bin="rust/target/release/promptscope"
         bindir="$HOME/.local/share/promptscope/bin"
         mkdir -p "$bindir" "$HOME/.local/bin"
         cp "$bin" "$bindir/promptscope-$ver"
@@ -47,10 +41,18 @@ tasks:
         echo "installed $HOME/.local/bin/promptscope -> $bindir/promptscope-$ver"
 
   test:
-    desc: Test the updater and the Swift analyzer
+    desc: Test the Rust core and CLI, then the Go updater
     cmds:
+      - task: rust:test
       - task: cli:test
-      - task: kit:test
+
+  rust:test:
+    desc: Format check, clippy, and tests for the Rust core and CLI
+    dir: rust
+    cmds:
+      - cargo fmt -p promptscope-core -p promptscope-cli -- --check
+      - cargo clippy -p promptscope-core -p promptscope-cli --all-targets -- -D warnings
+      - cargo test -p promptscope-core -p promptscope-cli
 
   cli:test:
     desc: Vet and test the Go updater
@@ -58,12 +60,6 @@ tasks:
     cmds:
       - go vet ./...
       - go test ./...
-
-  kit:test:
-    desc: Run the Swift test suite
-    dir: macos
-    cmds:
-      - swift test
 
   release:build:
     desc: Test and build the release assets in dist/ (no publish)

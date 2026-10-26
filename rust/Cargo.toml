@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["promptscope-core", "promptscope-cli"]
+
+[workspace.package]
+version = "0.1.9"
+edition = "2021"
+license = "MIT"
+rust-version = "1.80"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+tempfile = "3"

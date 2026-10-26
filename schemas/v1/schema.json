@@ -33,6 +33,7 @@
         "update",
         "skill install",
         "skill check",
+        "api",
         "version",
         "schema"
       ],
@@ -62,6 +63,9 @@
           "$ref": "#/$defs/command"
         },
         "schema": {
+          "$ref": "#/$defs/command"
+        },
+        "api": {
           "$ref": "#/$defs/command"
         }
       }

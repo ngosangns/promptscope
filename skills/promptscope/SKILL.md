@@ -1,6 +1,6 @@
 ---
 name: promptscope
-description: Measure how local Grok, Kiro, OMP, Pi, Devin, and DSH sessions spend their prompt. Use when the user asks which session is heavy, why context is full, what skills or MCP cost, or to find a session by folder or title.
+description: Measure how local Grok, Kiro, OMP, Pi, Devin, DSH, Claude Code, Codex, and Cursor sessions spend their prompt. Use when the user asks which session is heavy, why context is full, what skills or MCP cost, or to find a session by folder or title.
 ---
 
 # Promptscope
@@ -11,9 +11,13 @@ Do not edit this installed copy. Edit `skills/promptscope` in the repository, th
 
 ## When to use
 
-Use this skill when the user asks about prompt size, context fullness, standing prompt, skill cost, or MCP cost for a session on this machine. Do not use it to rewrite a transcript, or to debug an agent that is not Grok, Kiro, OMP, Pi, Devin, or DSH.
+Use this skill when the user asks about prompt size, context fullness, standing prompt, skill cost, or MCP cost for a session on this machine. Do not use it to rewrite a transcript, or to debug an agent other than Grok, Kiro, OMP, Pi, Devin, DSH, Claude Code, Codex, or Cursor.
 
 `promptscope skill install` is the only mutating command. Run it only when the user asked to install or refresh this skill.
+
+## Agent API
+
+`promptscope api --json` is the stable contract other agents read: the version, every command with its output JSON Schema, the ten providers with storage and capabilities (`promptTokens`, `contextWindow`, `trajectoryClock`, …), the report sections and entry kinds, the exit codes, and the free-text fields to redact. Use it to decide what a provider can answer before reporting a field as missing. `promptscope api --provider codex --json` keeps one provider.
 
 ## Privacy
 
@@ -68,6 +72,7 @@ promptscope sessions show <id> --json
 
 | Command | Kind | Prints |
 | --- | --- | --- |
+| `promptscope api --json` | read | commands, providers, capabilities, report contract |
 | `promptscope sessions list --json` | read | one row per session |
 | `promptscope sessions show <id> --json` | read | one row and summary numbers |
 | `promptscope scan --json` | read | counts per source |
@@ -75,6 +80,7 @@ promptscope sessions show <id> --json
 | `promptscope report <source> <path> --json` | read | full report, the shape the window reads |
 | `promptscope skill check --json` | read | installed copy versus this binary |
 | `promptscope skill install` | mutates | writes this skill |
+| `promptscope update` | mutates | installs the latest release |
 | `promptscope schema --json` | read | command list and JSON Schemas |
 | `promptscope version --json` | read | name, version, schemaVersion, commit |
 

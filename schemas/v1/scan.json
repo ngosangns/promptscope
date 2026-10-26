@@ -26,7 +26,10 @@
         "omp",
         "pi",
         "devin",
-        "dsh"
+        "dsh",
+        "claude-code",
+        "codex",
+        "cursor"
       ],
       "properties": {
         "grok": {
@@ -48,6 +51,15 @@
           "type": "integer"
         },
         "dsh": {
+          "type": "integer"
+        },
+        "claude-code": {
+          "type": "integer"
+        },
+        "codex": {
+          "type": "integer"
+        },
+        "cursor": {
           "type": "integer"
         }
       }

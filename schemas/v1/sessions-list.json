@@ -50,7 +50,10 @@
             "omp",
             "pi",
             "devin",
-            "dsh"
+            "dsh",
+            "claude-code",
+            "codex",
+            "cursor"
           ]
         },
         "title": {

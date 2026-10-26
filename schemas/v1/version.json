@@ -20,7 +20,7 @@
     },
     "commit": {
       "type": ["string", "null"],
-      "description": "Git commit when the build knows it. The Swift CLI has none, so this is null."
+      "description": "Git commit when the build knows it. The CLI has none, so this is null."
     }
   }
 }

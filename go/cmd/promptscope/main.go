@@ -1,5 +1,5 @@
 // Command promptscope is the self-updater for the installed promptscope CLI.
-// Scan and report stay in the Swift binary this command replaces.
+// Scan and report stay in the Rust binary this command replaces.
 package main
 
 import (
