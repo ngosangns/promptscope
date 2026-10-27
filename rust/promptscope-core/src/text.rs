@@ -642,6 +642,7 @@ pub fn skill_origin(path: Option<&str>) -> &'static str {
         || path.contains("/.claude/skills/")
         || path.contains("/.codex/skills/")
         || path.contains("/.cursor/skills/")
+        || path.contains("/.qoder/skills/")
     {
         return "user";
     }

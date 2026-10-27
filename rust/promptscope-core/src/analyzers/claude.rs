@@ -391,7 +391,7 @@ fn usage_input(usage: Option<&Map<String, Value>>) -> Option<i64> {
     (total > 0).then_some(total)
 }
 
-fn note_skills(name: &str, input: Option<&Value>, skills: &mut Vec<SkillMeasure>) {
+pub(crate) fn note_skills(name: &str, input: Option<&Value>, skills: &mut Vec<SkillMeasure>) {
     if name == "Skill" {
         if let Some(input) = input.and_then(Value::as_object) {
             let skill = input
@@ -415,7 +415,7 @@ fn note_skills(name: &str, input: Option<&Value>, skills: &mut Vec<SkillMeasure>
     }
 }
 
-fn note_read(skills: &mut Vec<SkillMeasure>, name: &str, path: Option<String>) {
+pub(crate) fn note_read(skills: &mut Vec<SkillMeasure>, name: &str, path: Option<String>) {
     if let Some(index) = skills.iter().position(|skill| skill.name == name) {
         skills[index].read_count += 1;
         if skills[index].path.is_none() {
@@ -437,7 +437,7 @@ fn note_read(skills: &mut Vec<SkillMeasure>, name: &str, path: Option<String>) {
     });
 }
 
-fn mcp_parts(name: &str) -> Option<(String, String)> {
+pub(crate) fn mcp_parts(name: &str) -> Option<(String, String)> {
     let rest = name.strip_prefix("mcp__")?;
     let end = rest.find("__")?;
     let server = &rest[..end];
@@ -448,7 +448,7 @@ fn mcp_parts(name: &str) -> Option<(String, String)> {
     Some((server.to_string(), tool.to_string()))
 }
 
-fn mcp_servers_from_tools(tools: &HashMap<String, ToolMeasure>) -> Vec<McpMeasure> {
+pub(crate) fn mcp_servers_from_tools(tools: &HashMap<String, ToolMeasure>) -> Vec<McpMeasure> {
     let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
     for name in tools.keys() {
         if let Some((server, tool)) = mcp_parts(name) {

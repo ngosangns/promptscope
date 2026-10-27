@@ -1,4 +1,5 @@
-use promptscope_core::{Action, PromptscopeDispatch, PromptscopeEnvironment};
+use promptscope_core::{run_watch, Action, PromptscopeDispatch, PromptscopeEnvironment};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -26,6 +27,13 @@ fn main() {
             std::process::exit(code);
         }
         Action::Update(args) => run_update(&args),
+        Action::Watch(options) => {
+            let stdout = std::io::stdout();
+            let mut out = stdout.lock();
+            let code = run_watch(&options, &mut out);
+            let _ = out.flush();
+            std::process::exit(code);
+        }
     }
 }
 

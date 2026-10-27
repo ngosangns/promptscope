@@ -1,6 +1,6 @@
 ---
 name: promptscope
-description: Measure how local Grok, Kiro, OMP, Pi, Devin, DSH, Claude Code, Codex, and Cursor sessions spend their prompt. Use when the user asks which session is heavy, why context is full, what skills or MCP cost, or to find a session by folder or title.
+description: Measure how local Grok, Kiro, OMP, Pi, Devin, DSH, Claude Code, Codex, Cursor, and Qoder sessions spend their prompt. Use when the user asks which session is heavy, why context is full, what skills or MCP cost, or to find a session by folder or title.
 ---
 
 # Promptscope
@@ -11,13 +11,13 @@ Do not edit this installed copy. Edit `skills/promptscope` in the repository, th
 
 ## When to use
 
-Use this skill when the user asks about prompt size, context fullness, standing prompt, skill cost, or MCP cost for a session on this machine. Do not use it to rewrite a transcript, or to debug an agent other than Grok, Kiro, OMP, Pi, Devin, DSH, Claude Code, Codex, or Cursor.
+Use this skill when the user asks about prompt size, context fullness, standing prompt, skill cost, or MCP cost for a session on this machine. Do not use it to rewrite a transcript, or to debug an agent other than Grok, Kiro, OMP, Pi, Devin, DSH, Claude Code, Codex, Cursor, or Qoder.
 
 `promptscope skill install` is the only mutating command. Run it only when the user asked to install or refresh this skill.
 
 ## Agent API
 
-`promptscope api --json` is the stable contract other agents read: the version, every command with its output JSON Schema, the ten providers with storage and capabilities (`promptTokens`, `contextWindow`, `trajectoryClock`, …), the report sections and entry kinds, the exit codes, and the free-text fields to redact. Use it to decide what a provider can answer before reporting a field as missing. `promptscope api --provider codex --json` keeps one provider.
+`promptscope api --json` is the stable contract other agents read: the version, every command with its output JSON Schema, the twelve providers with storage and capabilities (`promptTokens`, `contextWindow`, `trajectoryClock`, …), the report sections and entry kinds, the exit codes, and the free-text fields to redact. Use it to decide what a provider can answer before reporting a field as missing. `promptscope api --provider codex --json` keeps one provider.
 
 ## Privacy
 
@@ -68,6 +68,14 @@ promptscope sessions show <id> --json
 
 `--query` matches title, cwd, id, model, and agent. It does not search the transcript. Subagents and `/tmp` sessions stay hidden unless `--include-subagents` or `--include-temporary` is set.
 
+### Which sessions are running right now
+
+```
+promptscope watch --json --interval 2s
+```
+
+One JSON snapshot per line (NDJSON) until stdin closes; `--once` prints one snapshot and exits. Each session carries `state` (`working`, `waiting`, `stalled`, `error`, `idle`, `starting`, `unknown`), `idleMs`, `lastEntry`, context numbers, and `locator`. A session is listed only while its last recorded activity is inside `--since` (default 30m). `stalled` is an unfinished turn with no event for 5m; `idle` is 15m without events. Stop the stream by closing its stdin or terminating the process. This is what the promptscope-gpui menu-bar tray reads.
+
 ## Commands
 
 | Command | Kind | Prints |
@@ -78,6 +86,7 @@ promptscope sessions show <id> --json
 | `promptscope scan --json` | read | counts per source |
 | `promptscope report <id> --summary --json` | read | totals only |
 | `promptscope report <source> <path> --json` | read | full report, the shape the window reads |
+| `promptscope watch --json` | read | live snapshots as NDJSON, one per line |
 | `promptscope skill check --json` | read | installed copy versus this binary |
 | `promptscope skill install` | mutates | writes this skill |
 | `promptscope update` | mutates | installs the latest release |

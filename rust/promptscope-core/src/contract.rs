@@ -1,6 +1,7 @@
 use crate::assets::EmbeddedSchemas;
 use crate::environment::PromptscopeEnvironment;
 use crate::json::{sort_value, sorted_document};
+use crate::watch::WatchOptions;
 use serde_json::{json, Value};
 
 /// `version` and `schema`, plus the help lines for the commands the contract
@@ -15,6 +16,7 @@ pub enum Action {
         stderr: String,
     },
     Update(Vec<String>),
+    Watch(Box<WatchOptions>),
 }
 
 impl PromptscopeDispatch {
@@ -54,6 +56,7 @@ impl PromptscopeDispatch {
             }
             "scan" => crate::commands::scan_command(rest, environment),
             "report" => crate::commands::report_command(rest, environment),
+            "watch" => crate::commands::watch_command(rest, environment),
             "sessions" => crate::commands::sessions_command(rest, environment),
             "skill" => crate::commands::skill_command(rest, environment),
             other => Self::finish(
@@ -89,6 +92,10 @@ impl PromptscopeDispatch {
         SCAN_HELP
     }
 
+    pub fn watch_help() -> &'static str {
+        WATCH_HELP
+    }
+
     pub fn sessions_help() -> &'static str {
         SESSIONS_HELP
     }
@@ -110,7 +117,7 @@ impl PromptscopeDispatch {
     }
 
     pub fn source_list() -> &'static str {
-        "grok, kiro-ide, kiro-cli, omp, pi, devin, dsh, claude-code, codex, or cursor"
+        "grok, kiro-ide, kiro-cli, omp, pi, devin, dsh, claude-code, codex, cursor, qoder-ide, or qoder-cli"
     }
 
     fn version(args: &[String], release_version: &str) -> Action {
@@ -366,6 +373,14 @@ fn commands() -> Vec<CommandSpec> {
             schema_name: Some("report"),
         },
         CommandSpec {
+            name: "watch",
+            summary: "streams live session snapshots",
+            mutates: false,
+            destructive: false,
+            flags: &["--json", "--interval", "--since", "--once"],
+            schema_name: Some("watch"),
+        },
+        CommandSpec {
             name: "update",
             summary: "downloads and installs the latest release",
             mutates: true,
@@ -531,7 +546,8 @@ const ROOT_HELP: &str = r#"promptscope — measures the prompt of sessions on th
 usage: promptscope sessions list [--json] [--source S] [--since ISO|7d] [--cwd PATH] [--query TEXT] [--limit N] [--include-subagents] [--include-temporary]
        promptscope sessions show <id> [--json]
        promptscope scan [--json]
-       promptscope report <id> | grok|kiro-ide|kiro-cli|omp|pi|devin|dsh|claude-code|codex|cursor <path> [--json] [--section NAME] [--summary] [--no-text] [--max-bytes N]
+       promptscope report <id> | grok|kiro-ide|kiro-cli|omp|pi|devin|dsh|claude-code|codex|cursor|qoder-ide|qoder-cli <path> [--json] [--section NAME] [--summary] [--no-text] [--max-bytes N]
+       promptscope watch [--json] [--interval 2s] [--since ISO|30m] [--once]
        promptscope api [--json] [--provider ID]
        promptscope update [--check] [--json] [--force]
        promptscope skill install [--dest DIR] [--json] [--dry-run]
@@ -550,12 +566,12 @@ With --json, prints the schema catalog, or one command when a name is given."#;
 
 const API_HELP: &str = r#"usage: promptscope api [--json] [--provider ID]
 
-Prints the shared agent API: version, commands with output schemas, the ten providers with
+Prints the shared agent API: version, commands with output schemas, the twelve providers with
 their capabilities and storage, the report contract, and the exit codes. --provider keeps one.
 With --json (the default form for agents), prints one sorted JSON document."#;
 
 const REPORT_HELP: &str = r#"usage: promptscope report <id> [--json] [--section NAME] [--summary] [--no-text] [--max-bytes N]
-       promptscope report grok|kiro-ide|kiro-cli|omp|pi|devin|dsh|claude-code|codex|cursor <path> [--json] [--section NAME] [--summary] [--no-text] [--max-bytes N]
+       promptscope report grok|kiro-ide|kiro-cli|omp|pi|devin|dsh|claude-code|codex|cursor|qoder-ide|qoder-cli <path> [--json] [--section NAME] [--summary] [--no-text] [--max-bytes N]
 
 Measures one session. <id> is source:session, the same id sessions list prints, and is looked up with LibraryScanner.
 The two-argument form takes a source and a locator. The source may be a library id such as dsh:<session>; only the part before the colon is used.
@@ -569,6 +585,16 @@ const SCAN_HELP: &str = r#"usage: promptscope scan [--json]
 
 Counts sessions per source. Without --json the text is unchanged.
 --json prints sessions, bySource, skippedEmptyCli, and notes."#;
+
+const WATCH_HELP: &str = r#"usage: promptscope watch [--json] [--interval 2s] [--since ISO|30m] [--once]
+
+Streams one live snapshot per line until stdin closes, so a parent app can stop it by closing
+the pipe. --once prints exactly one snapshot and exits 0.
+--json prints NDJSON. Without it, each snapshot is a readable block.
+--interval accepts ms, s, or m; the minimum is 250ms and the default is 2s.
+--since keeps sessions last active at or after that time (default 30m).
+States: working, waiting, stalled (open turn, no event for 5m), error, idle (15m), starting, unknown.
+Snapshots stop listing a session after --since. A note is printed when a provider root is missing."#;
 
 const SESSIONS_HELP: &str = r#"usage: promptscope sessions list [--json] [--source S] [--since ISO|7d] [--cwd PATH] [--query TEXT] [--limit N] [--include-subagents] [--include-temporary]
        promptscope sessions show <id> [--json]

@@ -29,7 +29,9 @@
         "dsh",
         "claude-code",
         "codex",
-        "cursor"
+        "cursor",
+        "qoder-ide",
+        "qoder-cli"
       ],
       "properties": {
         "grok": {
@@ -60,6 +62,12 @@
           "type": "integer"
         },
         "cursor": {
+          "type": "integer"
+        },
+        "qoder-ide": {
+          "type": "integer"
+        },
+        "qoder-cli": {
           "type": "integer"
         }
       }

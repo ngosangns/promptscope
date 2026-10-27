@@ -1303,3 +1303,729 @@ fn scanner_finds_claude_codex_and_cursor() {
     assert_eq!(cursor.title, "hello cursor");
     assert_eq!(cursor.cwd, "/Users/me/app");
 }
+
+#[test]
+fn qoder_cli_report_collapses_streamed_rows() {
+    let lab = Lab::new();
+    let skill_path = "/work/repo/skills/alpha/SKILL.md";
+    let file = lab.write_lines(
+        "qoder/projects/-work-repo/shared-1.jsonl",
+        &[
+            json!({"type": "runtime-config", "timestamp": "2026-05-01T10:00:00.000Z",
+                   "model": "qwen3-coder", "contextWindow": 200000, "reasoningEffort": "high"}),
+            json!({"type": "user", "timestamp": "2026-05-01T10:00:01.000Z", "sessionId": "shared-1", "cwd": "/work/repo",
+                   "message": {"role": "user", "content": [{"type": "text", "text": "Please inspect the build"}]}}),
+            json!({"type": "assistant", "timestamp": "2026-05-01T10:00:02.000Z", "sessionId": "shared-1", "cwd": "/work/repo",
+                   "message": {"id": "m1", "role": "assistant", "model": "qwen3-coder", "content": [
+                       {"type": "thinking", "thinking": "hmm"}]}}),
+            json!({"type": "assistant", "timestamp": "2026-05-01T10:00:03.000Z", "sessionId": "shared-1", "cwd": "/work/repo",
+                   "message": {"id": "m1", "role": "assistant", "model": "qwen3-coder", "content": [
+                       {"type": "text", "text": "Look"}]}}),
+            json!({"type": "assistant", "timestamp": "2026-05-01T10:00:04.000Z", "sessionId": "shared-1", "cwd": "/work/repo",
+                   "message": {"id": "m1", "role": "assistant", "model": "qwen3-coder",
+                       "usage": {"input_tokens": 0, "output_tokens": 0, "context_usage_ratio": 0.25},
+                       "content": [{"type": "text", "text": "Looking into it"}]}}),
+            json!({"type": "assistant", "timestamp": "2026-05-01T10:00:05.000Z", "sessionId": "shared-1", "cwd": "/work/repo",
+                   "message": {"id": "m1", "role": "assistant", "model": "qwen3-coder", "content": [
+                       {"type": "tool_use", "id": "call_1", "name": "Read", "input": {"file_path": skill_path}}]}}),
+            json!({"type": "assistant", "timestamp": "2026-05-01T10:00:06.000Z", "sessionId": "shared-1", "cwd": "/work/repo",
+                   "message": {"id": "m1", "role": "assistant", "model": "qwen3-coder", "content": [
+                       {"type": "thinking", "thinking": "hmm deeper"}]}}),
+            json!({"type": "assistant", "timestamp": "2026-05-01T10:00:07.000Z", "sessionId": "shared-1", "cwd": "/work/repo",
+                   "message": {"id": "m1", "role": "assistant", "model": "qwen3-coder", "content": [
+                       {"type": "tool_use", "id": "call_1", "name": "Read", "input": {"file_path": skill_path}}]}}),
+            json!({"type": "user", "timestamp": "2026-05-01T10:00:08.000Z", "sessionId": "shared-1", "cwd": "/work/repo",
+                   "message": {"role": "user", "content": [
+                       {"type": "tool_result", "tool_use_id": "call_1", "content": [{"type": "text", "text": "SKILL.md body"}]}]}}),
+            json!({"type": "attachment", "sessionId": "shared-1", "attachment": {
+                "type": "skill_listing", "content": "alpha beta gamma", "names": ["alpha", "beta"]}}),
+            json!({"type": "attachment", "sessionId": "shared-1", "attachment": {
+                "type": "invoked_skills", "skills": [{"name": "alpha", "path": skill_path}]}}),
+            json!({"type": "attachment", "sessionId": "shared-1", "attachment": {
+                "type": "mcp_lazy_tools_delta", "content": "tool schema", "addedNames": ["mcp__files__read"]}}),
+            json!({"type": "attachment", "sessionId": "shared-1", "attachment": {
+                "type": "mcp_instructions_delta", "addedNames": ["files"], "addedBlocks": ["instructions"]}}),
+            json!({"type": "system", "subtype": "other", "isSidechain": true, "timestamp": "2026-05-01T10:00:06.000Z"}),
+        ],
+    );
+    let report = SessionAnalyzer::report(&lab.reference(
+        AgentSource::QoderCli,
+        file.strip_prefix(lab.dir.path()).unwrap().to_str().unwrap(),
+    ));
+
+    assert_eq!(
+        kinds(&report),
+        ["notice", "user", "reasoning", "assistant", "tool"]
+    );
+    let transcript = |kind: SliceKind| {
+        report
+            .transcript
+            .iter()
+            .find(|slice| slice.kind == kind)
+            .map(|slice| slice.bytes)
+            .unwrap_or(0)
+    };
+    assert_eq!(
+        transcript(SliceKind::Assistant),
+        "Looking into it".len() as i64
+    );
+    assert_eq!(transcript(SliceKind::Reasoning), "hmm deeper".len() as i64);
+    assert_eq!(report.turns[0].preview, "Please inspect the build");
+    assert_eq!(report.context_percent, Some(25.0));
+    assert_eq!(report.context_window, Some(200000));
+    assert_eq!(report.prompt_tokens, Some(50000));
+    assert_eq!(report.reference.model.as_deref(), Some("qwen3-coder"));
+    let assistant = report
+        .trajectory
+        .iter()
+        .find(|entry| entry.kind == "assistant")
+        .unwrap();
+    assert_eq!(assistant.tokens, Some(50000));
+
+    assert_eq!(report.skills[0].name, "alpha");
+    assert_eq!(report.skills[0].catalog_bytes, 8);
+    assert_eq!(report.skills[0].read_count, 2);
+    assert_eq!(report.skills[0].path.as_deref(), Some(skill_path));
+    assert_eq!(report.skills[1].name, "beta");
+    assert_eq!(standing_bytes(&report, SliceKind::Skills), 16);
+
+    assert_eq!(report.mcp[0].name, "files");
+    assert_eq!(report.mcp[0].status, "listed");
+    assert_eq!(report.mcp[0].tools, ["read"]);
+    assert_eq!(report.mcp[0].catalog_bytes, 23);
+    assert_eq!(standing_bytes(&report, SliceKind::Mcp), 23);
+
+    let read = report
+        .tools
+        .iter()
+        .find(|tool| tool.name == "Read")
+        .unwrap();
+    assert_eq!(read.calls, 1);
+    assert_eq!(read.result_bytes, "SKILL.md body".len() as i64);
+    assert_eq!(report.heavy[0].tool, "Read");
+    assert!(report
+        .notes
+        .iter()
+        .any(|note| note.contains("does not record the system prompt")));
+    assert!(report
+        .notes
+        .iter()
+        .any(|note| note.contains("Streamed assistant rows")));
+    assert!(report.notes.iter().any(|note| note.contains("sidechain")));
+}
+
+#[test]
+fn qoder_ide_report_reads_snapshot_and_tools() {
+    let lab = Lab::new();
+    lab.sqlite("qoder-ide/main.sqlite", support::QODER_TABLES);
+    let snapshot = json!({
+        "percentage": 0.4,
+        "categories": [
+            {"name": "system_prompt", "percentage": 0.1, "tokens": 0},
+            {"name": "messages", "percentage": 0.3, "tokens": 0}
+        ],
+        "systemPromptSections": [],
+        "skills": [],
+        "mcpTools": [],
+        "systemTools": [],
+        "memoryFiles": []
+    })
+    .to_string();
+    let user_payload =
+        json!({"parts": [{"type": "text", "text": "inspect the parser"}]}).to_string();
+    let reply_payload = json!({"parts": [
+        {"type": "thinking", "thinking": "look", "durationMs": 50},
+        {"type": "tool", "tool": {"name": "Read", "input": {"file_path": "/work/app/src/parser.rs"},
+            "response": "fn parse() {}", "status": "completed", "durationMs": 30}},
+        {"type": "text", "text": "fixed it"}
+    ]})
+    .to_string();
+    let insert = format!(
+        "insert into chat_sessions (session_id, title, cwd, model, session_kind, origin_session_id,
+            created_at, updated_at, archived, deleted_at)
+         values ('ide-1', 'Fix the parser', '/work/app', 'qwen3-coder', null, null,
+            1777629600000, 1777629605000, 0, null);
+         insert into chat_session_context_usage (session_id, updated_at, snapshot_json)
+         values ('ide-1', 1777629605000, '{snapshot}');
+         insert into chat_session_messages (session_id, sequence, payload_json, payload_bytes,
+            role, is_compaction_boundary, turn_started_at, created_at) values
+         ('ide-1', 1, '{user_payload}', 100, 'user', 0, 1777629600000, null),
+         ('ide-1', 2, '{reply_payload}', 200, 'assistant', 0, 1777629601000, null);"
+    );
+    let db = lab.sqlite("qoder-ide/main.sqlite", &[insert.as_str()]);
+
+    let mut reference = lab.reference(AgentSource::QoderIde, "qoder-ide/main.sqlite");
+    reference.locator = format!("{}#ide-1", db.display());
+    reference.session_id = "ide-1".into();
+    let report = SessionAnalyzer::report(&reference);
+
+    assert_eq!(report.reference.title, "Fix the parser");
+    assert_eq!(report.reference.cwd, "/work/app");
+    assert_eq!(report.reference.model.as_deref(), Some("qwen3-coder"));
+    assert_eq!(report.context_percent, Some(40.0));
+    assert_eq!(report.context_window, None);
+    assert_eq!(report.prompt_tokens, None);
+    assert_eq!(kinds(&report), ["user", "reasoning", "tool", "assistant"]);
+    assert_eq!(report.turns[0].preview, "inspect the parser");
+    assert_eq!(report.sections[0].name, "system_prompt");
+    assert_eq!(report.sections[0].preview, "10.0%");
+    assert_eq!(report.sections[1].name, "messages");
+    assert_eq!(report.sections[1].preview, "30.0%");
+    let read = report
+        .tools
+        .iter()
+        .find(|tool| tool.name == "Read")
+        .unwrap();
+    assert_eq!(read.calls, 1);
+    assert_eq!(read.result_bytes, "fn parse() {}".len() as i64);
+    assert_eq!(report.heavy[0].tool, "Read");
+    assert!(report
+        .notes
+        .iter()
+        .any(|note| note.contains("zero absolute token counts")));
+    assert!(report
+        .notes
+        .iter()
+        .any(|note| note.contains("no system-prompt, skill or MCP lists")));
+}
+
+#[test]
+fn qoder_scan_dedupes_cli_and_ide() {
+    let lab = Lab::new();
+    lab.sqlite("qoder-ide/main.sqlite", support::QODER_TABLES);
+    let snapshot = json!({"percentage": 0.4}).to_string();
+    let insert = format!(
+        "insert into chat_sessions (session_id, title, cwd, model, session_kind, origin_session_id,
+            created_at, updated_at, archived, deleted_at) values
+         ('shared-1', 'IDE title', '/work/repo', 'qwen3-coder', null, null,
+            1777629600000, 1777629605000, 0, null),
+         ('db-only', 'DB only', '/work/other', 'qwen3-max', 'sideChat', null,
+            1777629500000, 1777629505000, 0, null);
+         insert into chat_session_context_usage (session_id, updated_at, snapshot_json) values
+         ('shared-1', 1777629605000, '{snapshot}'),
+         ('db-only', 1777629505000, '{snapshot}');"
+    );
+    lab.sqlite("qoder-ide/main.sqlite", &[insert.as_str()]);
+    lab.write_lines(
+        "qoder/projects/-work-repo/shared-1.jsonl",
+        &[
+            json!({"type": "custom-title", "customTitle": "JSONL title", "sessionId": "shared-1",
+                   "timestamp": "2026-05-01T09:00:00.000Z", "cwd": "/work/repo"}),
+            json!({"type": "user", "sessionId": "shared-1", "cwd": "/work/repo",
+                   "timestamp": "2026-05-01T09:00:01.000Z",
+                   "message": {"role": "user", "content": "hello"}}),
+        ],
+    );
+
+    let scan = LibraryScanner::scan(&lab.roots());
+    let find = |id: &str| scan.sessions.iter().find(|session| session.id == id);
+
+    let cli = find("qoder-cli:shared-1").expect("jsonl-backed session");
+    assert_eq!(cli.title, "JSONL title");
+    assert_eq!(cli.context_percent, Some(40.0));
+    assert!(find("qoder-ide:shared-1").is_none());
+
+    let ide = find("qoder-ide:db-only").expect("db-only session");
+    assert_eq!(ide.title, "DB only");
+    assert!(ide.is_subagent);
+    assert_eq!(ide.context_percent, Some(40.0));
+    assert!(find("qoder-cli:db-only").is_none());
+}
+
+#[test]
+fn qoder_ide_reads_skill_dict_and_mcp_calls() {
+    let lab = Lab::new();
+    lab.sqlite("qoder-ide/main.sqlite", support::QODER_TABLES);
+    let snapshot = json!({
+        "percentage": 0.2,
+        "categories": [{"name": "skills", "percentage": 0.05, "tokens": 0}],
+        "systemPromptSections": [],
+        "skills": {
+            "totalSkills": 1,
+            "includedSkills": 1,
+            "tokens": 0,
+            "percentageOfContext": 0.05,
+            "skillFrontmatter": [
+                {"name": "alpha", "percentageOfContext": 0.05, "tokens": 0, "source": "project"}
+            ]
+        },
+        "mcpTools": [],
+        "systemTools": [],
+        "memoryFiles": []
+    })
+    .to_string();
+    let payload = json!({"parts": [
+        {"type": "text", "text": "hi"},
+        {"type": "tool", "tool": {"name": "mcp_call",
+            "input": {"toolName": "mcp__files__read", "arguments": {"path": "/x"}},
+            "response": "done", "status": "completed", "durationMs": 12}},
+        {"type": "tool", "tool": {"name": "Bash", "input": {"command": "ls"},
+            "status": "running", "startedAt": 1_777_629_600_000i64}}
+    ]})
+    .to_string();
+    let insert = format!(
+        "insert into chat_sessions (session_id, title, cwd, model, session_kind, origin_session_id,
+            created_at, updated_at, archived, deleted_at)
+         values ('ide-2', 'Skill chat', '/work/app', 'qwen3-coder', 'sideChat', null,
+            1777629600000, 1777629605000, 0, null);
+         insert into chat_session_context_usage (session_id, updated_at, snapshot_json)
+         values ('ide-2', 1777629605000, '{snapshot}');
+         insert into chat_session_messages (session_id, sequence, payload_json, payload_bytes,
+            role, is_compaction_boundary, turn_started_at, created_at)
+         values ('ide-2', 1, '{payload}', 10, 'assistant', 0, 1777629601000, null);"
+    );
+    let db = lab.sqlite("qoder-ide/main.sqlite", &[insert.as_str()]);
+
+    let mut reference = lab.reference(AgentSource::QoderIde, "qoder-ide/main.sqlite");
+    reference.locator = format!("{}#ide-2", db.display());
+    reference.session_id = "ide-2".into();
+    let report = SessionAnalyzer::report(&reference);
+
+    assert_eq!(report.skills.len(), 1);
+    assert_eq!(report.skills[0].name, "alpha");
+    assert_eq!(report.skills[0].summary, "5.0%");
+    assert_eq!(report.skills[0].origin, "project");
+    assert_eq!(report.mcp[0].name, "files");
+    assert_eq!(report.mcp[0].status, "called");
+    assert_eq!(report.mcp[0].tools, ["read"]);
+    assert_eq!(report.mcp[0].tool_count, Some(1));
+    assert_eq!(
+        report
+            .tools
+            .iter()
+            .find(|tool| tool.name == "mcp__files__read")
+            .unwrap()
+            .calls,
+        1
+    );
+    assert!(
+        !report
+            .trajectory
+            .iter()
+            .find(|entry| entry.label.contains("mcp · files/read"))
+            .unwrap()
+            .failed
+    );
+    assert!(
+        !report
+            .trajectory
+            .iter()
+            .find(|entry| entry.label.contains("Bash"))
+            .unwrap()
+            .failed
+    );
+    assert!(!report
+        .notes
+        .iter()
+        .any(|note| note.contains("no system-prompt, skill or MCP lists")));
+    assert!(report.notes.iter().any(|note| note.contains("side chat")));
+}
+
+#[test]
+fn qoder_cli_report_reads_failures_credits_and_fallbacks() {
+    let lab = Lab::new();
+    let file = lab.write_lines(
+        "qoder/projects/-work-qoder/full-1.jsonl",
+        &[
+            json!({"type": "runtime-config", "timestamp": "2026-05-01T10:00:00.000Z",
+                   "model": "qwen3-coder", "contextWindow": 100000, "reasoningEffort": "high"}),
+            json!({"type": "custom-title", "customTitle": "Full coverage", "sessionId": "full-1",
+                   "timestamp": "2026-05-01T10:00:00.500Z"}),
+            json!({"type": "workspace-directories", "directories": ["/work/qoder"],
+                   "timestamp": "2026-05-01T10:00:00.600Z"}),
+            json!({"type": "user", "timestamp": "2026-05-01T10:00:01.000Z", "sessionId": "full-1",
+                   "cwd": "/work/qoder", "message": {"role": "user", "content": [
+                       {"type": "text", "text": "hello"},
+                       {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "abc"}}
+                   ]}}),
+            json!({"type": "assistant", "timestamp": "2026-05-01T10:00:02.000Z", "sessionId": "full-1",
+                   "message": {"id": "m1", "role": "assistant", "model": "qwen3-coder", "content": [
+                       {"type": "thinking", "thinking": "think"}]}}),
+            json!({"type": "assistant", "timestamp": "2026-05-01T10:00:02.100Z", "sessionId": "full-1",
+                   "message": {"id": "m1", "role": "assistant", "model": "qwen3-coder", "content": [
+                       {"type": "text", "text": "answer"}]}}),
+            json!({"type": "assistant", "timestamp": "2026-05-01T10:00:02.200Z", "sessionId": "full-1",
+                   "message": {"id": "m1", "role": "assistant", "model": "qwen3-coder", "content": [
+                       {"type": "redacted_thinking", "data": "hidden"}]}}),
+            json!({"type": "assistant", "timestamp": "2026-05-01T10:00:02.300Z", "sessionId": "full-1",
+                   "message": {"id": "m1", "role": "assistant", "model": "qwen3-coder", "content": [
+                       {"type": "tool_use", "id": "call_1", "name": "Read", "input": {"file_path": "/x"}}]}}),
+            json!({"type": "assistant", "timestamp": "2026-05-01T10:00:02.400Z", "sessionId": "full-1",
+                   "message": {"id": "m1", "role": "assistant", "model": "qwen3-coder",
+                       "usage": {"input_tokens": 0, "context_usage_ratio": 0.25, "credits": 2.5},
+                       "content": []}}),
+            json!({"type": "user", "timestamp": "2026-05-01T10:00:03.000Z", "sessionId": "full-1",
+                   "toolDenialKind": "user-rejected", "toolUseResult": {"isError": true, "exitCode": 1},
+                   "message": {"role": "user", "content": [
+                       {"type": "tool_result", "tool_use_id": "call_1", "is_error": false,
+                        "content": [{"type": "text", "text": "oops"}]}]}}),
+            json!({"type": "system", "subtype": "api_retry", "timestamp": "2026-05-01T10:00:03.500Z",
+                   "attempt": 1, "max_retries": 3, "retry_delay_ms": 1500,
+                   "error_status": 429, "error": "slow down"}),
+            json!({"type": "system", "subtype": "informational", "timestamp": "2026-05-01T10:00:03.600Z",
+                   "content": "heads up"}),
+            json!({"type": "system", "subtype": "compact_boundary", "timestamp": "2026-05-01T10:00:03.700Z",
+                   "compactMetadata": {"preTokens": 1000, "trigger": "auto"}}),
+            json!({"type": "runtime-config", "timestamp": "2026-05-01T10:00:04.000Z",
+                   "model": "qwen3-max", "contextWindow": 200000, "reasoningEffort": "low"}),
+            json!({"type": "assistant", "timestamp": "2026-05-01T10:00:05.000Z", "sessionId": "full-1",
+                   "message": {"id": "m2", "role": "assistant", "model": "qwen3-max",
+                       "usage": {"input_tokens": 10, "cache_read_input_tokens": 90, "cache_creation_input_tokens": 0,
+                                 "context_usage_ratio": 0.5, "credits": 1.25},
+                       "content": [{"type": "text", "text": "done"}]}}),
+            json!({"type": "attachment", "timestamp": "2026-05-01T10:00:05.100Z", "sessionId": "full-1",
+                   "attachment": {"type": "task_reminder", "content": "abc", "itemCount": 1}}),
+            json!({"type": "assistant", "timestamp": "2026-05-01T10:00:06.000Z", "sessionId": "full-1",
+                   "errorDetails": {"message": "quota exceeded"}, "isApiErrorMessage": true,
+                   "message": {"id": "m3", "role": "assistant", "model": "qwen3-max",
+                       "content": [{"type": "text", "text": "API error text"}]}}),
+            json!({"type": "assistant", "timestamp": "2026-05-01T10:00:07.000Z", "sessionId": "full-1",
+                   "aborted": true,
+                   "message": {"id": "m4", "role": "assistant", "model": "qwen3-max",
+                       "content": [{"type": "text", "text": "partial"}]}}),
+            json!({"type": "assistant", "timestamp": "2026-05-01T10:00:08.000Z", "sessionId": "full-1",
+                   "isSidechain": true,
+                   "message": {"id": "m5", "role": "assistant", "model": "qwen3-max",
+                       "usage": {"context_usage_ratio": 0.9},
+                       "content": [{"type": "text", "text": "sub"}]}}),
+        ],
+    );
+    let mut reference = lab.reference(
+        AgentSource::QoderCli,
+        file.strip_prefix(lab.dir.path()).unwrap().to_str().unwrap(),
+    );
+    reference.title = String::new();
+    reference.cwd = String::new();
+    let report = SessionAnalyzer::report(&reference);
+
+    assert_eq!(report.reference.title, "Full coverage");
+    assert_eq!(report.reference.cwd, "/work/qoder");
+    assert_eq!(report.reference.model.as_deref(), Some("qwen3-max"));
+    assert_eq!(report.context_window, Some(200000));
+    assert_eq!(report.context_percent, Some(50.0));
+    assert_eq!(report.prompt_tokens, Some(100));
+
+    let transcript = |kind: SliceKind| {
+        report
+            .transcript
+            .iter()
+            .find(|slice| slice.kind == kind)
+            .map(|slice| slice.bytes)
+            .unwrap_or(0)
+    };
+    assert_eq!(transcript(SliceKind::User), ("hello".len() + 18) as i64);
+    assert_eq!(transcript(SliceKind::ToolResult), "oops".len() as i64);
+    assert_eq!(
+        transcript(SliceKind::Assistant),
+        ("answer".len() + "done".len() + "partial".len() + "sub".len()) as i64
+    );
+    assert_eq!(
+        transcript(SliceKind::Reasoning),
+        ("think".len() + "hidden".len()) as i64
+    );
+    assert_eq!(
+        standing_bytes(&report, SliceKind::Other),
+        ("abc".len() + "API error text".len()) as i64
+    );
+
+    let retry = report
+        .trajectory
+        .iter()
+        .find(|entry| entry.kind == "retry")
+        .unwrap();
+    assert!(retry.failed);
+    assert_eq!(retry.duration_ms, Some(1500));
+    assert!(retry.label.contains("429"));
+    assert!(report
+        .trajectory
+        .iter()
+        .any(|entry| entry.kind == "notice" && entry.label == "heads up"));
+    assert!(report
+        .trajectory
+        .iter()
+        .any(|entry| entry.kind == "notice" && entry.label.contains("model · qwen3-max")));
+    assert!(report
+        .trajectory
+        .iter()
+        .any(|entry| entry.kind == "compaction" && entry.label.contains("1000 tokens")));
+    assert!(report.trajectory.iter().any(|entry| {
+        entry.kind == "error"
+            && entry.failed
+            && entry.label.contains("request failed · quota exceeded")
+    }));
+    assert!(report.trajectory.iter().any(|entry| {
+        entry.kind == "error" && entry.failed && entry.label.contains("turn failed")
+    }));
+    let read = report
+        .tools
+        .iter()
+        .find(|tool| tool.name == "Read")
+        .unwrap();
+    assert_eq!(read.calls, 1);
+    assert_eq!(read.result_bytes, "oops".len() as i64);
+    assert!(
+        report
+            .trajectory
+            .iter()
+            .find(|entry| entry.kind == "tool" && entry.label.contains("Read"))
+            .unwrap()
+            .failed
+    );
+
+    assert!(report
+        .notes
+        .iter()
+        .any(|note| note.contains("recorded absolute input tokens")));
+    assert!(report
+        .notes
+        .iter()
+        .any(|note| note.contains("3.75 credits")));
+    assert!(report.notes.iter().any(|note| note.contains("sidechain")));
+    assert!(report
+        .notes
+        .iter()
+        .any(|note| note.contains("Streamed assistant rows")));
+}
+
+#[test]
+fn qoder_ide_reads_token_counts_failures_and_attachments() {
+    let lab = Lab::new();
+    lab.sqlite("qoder-ide/main.sqlite", support::QODER_TABLES);
+    let snapshot = json!({
+        "percentage": 0.5,
+        "tokenCountsAvailable": true,
+        "model": "qwen3-max",
+        "categories": [
+            {"name": "system_prompt", "percentage": 0.1, "tokens": 0},
+            {"name": "messages", "percentage": 0.4, "tokens": 0}
+        ],
+        "systemPromptSections": [{"name": "base", "content": "abc", "bytes": 3}],
+        "skills": [{"name": "alpha", "catalogBytes": 5, "path": "/work/repo/skills/alpha/SKILL.md"}],
+        "mcpTools": [{"server": "files", "catalogBytes": 7}],
+        "systemTools": [{"name": "Read", "definitionBytes": 9}],
+        "memoryFiles": [{"path": "AGENTS.md", "bytes": 4}],
+        "slashCommands": ["/review"],
+        "duplicateFileReads": ["a", "b"],
+        "sessionStats": {
+            "messageCount": 3,
+            "promptCount": 1,
+            "toolCalls": {"total": 2, "succeeded": 1, "failed": 1},
+            "linesChanged": {"added": 7, "removed": 2}
+        }
+    })
+    .to_string();
+    let user_payload = json!({
+        "attachments": [{"id": "a1", "kind": "image", "name": "shot.png", "size": 10,
+                         "previewDataUrl": "data:image/png;base64,ignored"}],
+        "parts": [{"type": "text", "text": "first"}, {"type": "text", "text": "second"}],
+        "selectedSkillNames": ["alpha"]
+    })
+    .to_string();
+    let failed_payload = json!({
+        "failureReason": "boom",
+        "parts": [
+            {"type": "thinking", "thinking": "why", "durationMs": 50},
+            {"type": "text", "text": "partial"},
+            {"type": "tool", "tool": {"name": "Read", "input": {"file_path": "/x"},
+                "response": "ok", "resultImages": [{"data": "zz"}], "status": "failed",
+                "startedAt": 1777629602000i64, "completedAt": 1777629602030i64, "durationMs": 30}}
+        ]
+    })
+    .to_string();
+    let hook_payload = json!({
+        "parts": [
+            {"type": "hook", "hook": {"event": "PreToolUse", "status": "failed",
+                "exitCode": 2, "durationMs": 12}},
+            {"type": "contextCompression", "status": "completed"}
+        ],
+        "selectedConnectorIds": ["conn-1"]
+    })
+    .to_string();
+    let insert = format!(
+        "insert into chat_sessions (session_id, title, cwd, model, session_kind, origin_session_id,
+            created_at, updated_at, archived, deleted_at)
+         values ('ide-full', 'Full IDE', '/work/ide', null, 'standard', null,
+            1777629600000, 1777629605000, 1, null);
+         insert into chat_session_context_usage (session_id, updated_at, snapshot_json)
+         values ('ide-full', 1777629605000, '{snapshot}');
+         insert into chat_model_preferences (model_key, visible, context_window, updated_at)
+         values ('qwen3-max', 1, 400000, 1777629605000);
+         insert into chat_session_messages (session_id, sequence, payload_json, payload_bytes,
+            role, is_compaction_boundary, turn_started_at, created_at, status) values
+         ('ide-full', 1, '{user_payload}', 100, 'user', 0, 1777629600000, null, 'completed'),
+         ('ide-full', 2, '{failed_payload}', 200, 'assistant', 0, 1777629601000, null, 'failed'),
+         ('ide-full', 3, '{hook_payload}', 300, 'assistant', 0, 1777629603000, null, 'completed');"
+    );
+    let db = lab.sqlite("qoder-ide/main.sqlite", &[insert.as_str()]);
+
+    let mut reference = lab.reference(AgentSource::QoderIde, "qoder-ide/main.sqlite");
+    reference.locator = format!("{}#ide-full", db.display());
+    reference.session_id = "ide-full".into();
+    reference.title.clear();
+    reference.cwd.clear();
+    let report = SessionAnalyzer::report(&reference);
+
+    assert_eq!(report.reference.title, "Full IDE");
+    assert_eq!(report.reference.cwd, "/work/ide");
+    assert_eq!(report.reference.model.as_deref(), Some("qwen3-max"));
+    assert_eq!(report.context_percent, Some(50.0));
+    assert_eq!(report.context_window, Some(400000));
+    assert_eq!(report.prompt_tokens, Some(200000));
+
+    assert_eq!(standing_bytes(&report, SliceKind::System), 3);
+    assert_eq!(standing_bytes(&report, SliceKind::Skills), 5);
+    assert_eq!(standing_bytes(&report, SliceKind::Mcp), 7);
+    assert_eq!(standing_bytes(&report, SliceKind::ToolDefs), 9);
+    assert_eq!(standing_bytes(&report, SliceKind::Rules), 4);
+    assert_eq!(report.sections[0].name, "system_prompt");
+    assert_eq!(report.sections[0].preview, "10.0%");
+    assert!(report
+        .sections
+        .iter()
+        .any(|section| section.name == "base" && section.bytes == 3));
+    assert!(report
+        .sections
+        .iter()
+        .any(|section| section.name == "slashCommands"));
+    assert!(report
+        .sections
+        .iter()
+        .any(|section| section.name == "memoryFiles" && section.bytes == 4));
+
+    assert_eq!(report.skills[0].name, "alpha");
+    assert_eq!(report.skills[0].catalog_bytes, 5);
+    assert_eq!(report.skills[0].origin, "project");
+    assert_eq!(report.mcp[0].name, "files");
+    let read = report
+        .tools
+        .iter()
+        .find(|tool| tool.name == "Read")
+        .unwrap();
+    assert_eq!(read.calls, 1);
+    assert_eq!(read.definition_bytes, 9);
+    assert_eq!(read.result_bytes, 4);
+
+    let transcript = |kind: SliceKind| {
+        report
+            .transcript
+            .iter()
+            .find(|slice| slice.kind == kind)
+            .map(|slice| slice.bytes)
+            .unwrap_or(0)
+    };
+    assert_eq!(transcript(SliceKind::User), 21);
+    assert_eq!(transcript(SliceKind::Assistant), "partial".len() as i64);
+    assert_eq!(transcript(SliceKind::Reasoning), "why".len() as i64);
+    assert_eq!(report.turns[0].preview, "first second");
+    assert_eq!(report.turns[0].user_bytes, 21);
+
+    assert!(report.trajectory.iter().any(|entry| {
+        entry.kind == "error" && entry.failed && entry.label.contains("message failed · boom")
+    }));
+    assert!(report
+        .trajectory
+        .iter()
+        .any(|entry| entry.kind == "notice" && entry.label.contains("selection · skill alpha")));
+    assert!(report
+        .trajectory
+        .iter()
+        .any(|entry| entry.kind == "notice" && entry.label.contains("connector conn-1")));
+    assert!(report.trajectory.iter().any(|entry| {
+        entry.kind == "notice" && entry.label.contains("hook · PreToolUse") && entry.failed
+    }));
+    assert!(report
+        .trajectory
+        .iter()
+        .any(|entry| entry.kind == "compaction"));
+    assert!(
+        report
+            .trajectory
+            .iter()
+            .find(|entry| entry.kind == "tool")
+            .unwrap()
+            .failed
+    );
+
+    assert!(report
+        .notes
+        .iter()
+        .any(|note| note.contains("Prompt tokens are derived")));
+    assert!(report
+        .notes
+        .iter()
+        .any(|note| note.contains("chat_model_preferences")));
+    assert!(report
+        .notes
+        .iter()
+        .any(|note| note.contains("Snapshot stats: 1 prompts")));
+    assert!(report
+        .notes
+        .iter()
+        .any(|note| note.contains("2 duplicate file reads")));
+    assert!(report
+        .notes
+        .iter()
+        .any(|note| note.contains("1 attachments are counted")));
+}
+
+#[test]
+fn qoder_scan_keeps_archived_and_separates_sidechains() {
+    let lab = Lab::new();
+    lab.sqlite("qoder-ide/main.sqlite", support::QODER_TABLES);
+    let snapshot = json!({"percentage": 0.2, "model": "qwen3-max"}).to_string();
+    let insert = format!(
+        "insert into chat_sessions (session_id, title, cwd, model, session_kind, origin_session_id,
+            created_at, updated_at, archived, deleted_at) values
+         ('shared-1', 'JSONL wins', '/work/repo', 'qwen3-coder', 'standard', null,
+            1777629600000, 1777629605000, 0, null),
+         ('archived-1', 'Archived', '/work/old', null, 'standard', null,
+            1777629600000, 1777629605000, 1, null),
+         ('deleted-1', 'Deleted', '/work/gone', null, 'standard', null,
+            1777629600000, 1777629605000, 0, 1777629609000);
+         insert into chat_session_context_usage (session_id, updated_at, snapshot_json) values
+         ('shared-1', 1777629605000, '{snapshot}'),
+         ('archived-1', 1777629605000, '{snapshot}'),
+         ('deleted-1', 1777629605000, '{snapshot}');"
+    );
+    lab.sqlite("qoder-ide/main.sqlite", &[insert.as_str()]);
+    lab.write_lines(
+        "qoder/projects/-work-repo/shared-1.jsonl",
+        &[
+            json!({"type": "user", "sessionId": "shared-1", "cwd": "/work/repo",
+                   "timestamp": "2026-05-01T09:00:01.000Z",
+                   "message": {"role": "user", "content": "hello"}}),
+            json!({"type": "assistant", "sessionId": "shared-1", "cwd": "/work/repo",
+                   "isSidechain": true, "timestamp": "2026-05-01T09:00:02.000Z",
+                   "message": {"id": "side", "role": "assistant", "content": [
+                       {"type": "text", "text": "nested"}]}}),
+        ],
+    );
+    lab.write_lines(
+        "qoder/projects/-work-repo/side-1.jsonl",
+        &[
+            json!({"type": "assistant", "sessionId": "side-1", "isSidechain": true,
+                 "timestamp": "2026-05-01T09:00:02.000Z",
+                 "message": {"id": "only", "role": "assistant", "content": [
+                     {"type": "text", "text": "sub only"}]}}),
+        ],
+    );
+
+    let scan = LibraryScanner::scan(&lab.roots());
+    let find = |id: &str| scan.sessions.iter().find(|session| session.id == id);
+
+    assert!(
+        !find("qoder-cli:shared-1")
+            .expect("mixed transcript")
+            .is_subagent
+    );
+    assert!(
+        find("qoder-cli:side-1")
+            .expect("sidechain transcript")
+            .is_subagent
+    );
+    assert!(find("qoder-ide:shared-1").is_none());
+    let archived = find("qoder-ide:archived-1").expect("archived row");
+    assert_eq!(archived.model.as_deref(), Some("qwen3-max"));
+    assert_eq!(archived.context_percent, Some(20.0));
+    assert!(find("qoder-ide:deleted-1").is_none());
+}

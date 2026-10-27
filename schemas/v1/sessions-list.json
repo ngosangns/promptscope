@@ -20,7 +20,7 @@
     "session": {
       "type": "object",
       "additionalProperties": false,
-      "description": "One session row. id matches promptscope-gpui scan.rs: <source>:<session>, for example grok:<id>, kiro-ide:<id>, kiro-cli:<id>, omp:<id>, pi:<id>, devin:<id>, dsh:<id>.",
+      "description": "One session row. id matches promptscope-gpui scan.rs: <source>:<session>, for example grok:<id>, kiro-ide:<id>, kiro-cli:<id>, omp:<id>, pi:<id>, devin:<id>, dsh:<id>, qoder-ide:<id>, qoder-cli:<id>.",
       "required": [
         "id",
         "source",
@@ -53,7 +53,9 @@
             "dsh",
             "claude-code",
             "codex",
-            "cursor"
+            "cursor",
+            "qoder-ide",
+            "qoder-cli"
           ]
         },
         "title": {

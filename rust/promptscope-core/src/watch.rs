@@ -1,0 +1,642 @@
+use crate::environment::LibraryRoots;
+use crate::json::sort_value;
+use crate::live::{LiveSession, LiveSnapshot};
+use crate::models::SessionRef;
+use crate::scanner::{LibraryScanner, SessionAnalyzer};
+use chrono::{DateTime, Utc};
+use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::{IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+const DEBOUNCE: Duration = Duration::from_millis(500);
+const SWEEP: Duration = Duration::from_secs(10);
+const FULL_RESCAN: Duration = Duration::from_secs(60);
+const UNKNOWN_RESCAN: Duration = Duration::from_secs(10);
+const MAX_ANALYSES_PER_TICK: usize = 8;
+const UNKNOWN_CLOCK_BUDGET: usize = 32;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchOptions {
+    pub roots: LibraryRoots,
+    /// Include sessions whose last recorded activity is at or after this instant.
+    pub since: DateTime<Utc>,
+    pub interval: Duration,
+    pub once: bool,
+    pub json: bool,
+    /// The clock for the first snapshot; the runner advances it with elapsed time.
+    pub now: DateTime<Utc>,
+}
+
+/// Streams one live snapshot per line until stdin closes, or prints one snapshot
+/// with `--once`. Returns the process exit code.
+pub fn run_watch(options: &WatchOptions, out: &mut impl Write) -> i32 {
+    match Runner::run(options, out) {
+        Ok(()) => 0,
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => 0,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "promptscope watch: {error}");
+            5
+        }
+    }
+}
+
+struct IndexEntry {
+    reference: SessionRef,
+    live: Option<LiveSession>,
+}
+
+struct Runner {
+    options: WatchOptions,
+    since_ms: i64,
+    started: Instant,
+    base: DateTime<Utc>,
+    index: HashMap<String, IndexEntry>,
+    dir_ids: HashMap<PathBuf, Vec<String>>,
+    file_ids: HashMap<PathBuf, Vec<String>>,
+    stem_ids: HashMap<(PathBuf, String), Vec<String>>,
+    dirty: HashMap<String, Instant>,
+    stamps: HashMap<String, Option<SystemTime>>,
+    scan_notes: BTreeSet<String>,
+    runtime_notes: BTreeSet<String>,
+    _watcher: Option<RecommendedWatcher>,
+    events: Receiver<PathBuf>,
+    rescan_at: Option<Instant>,
+    last_sweep: Instant,
+    last_scan: Instant,
+    sequence: u64,
+}
+
+impl Runner {
+    fn run(options: &WatchOptions, out: &mut impl Write) -> std::io::Result<()> {
+        let mut runner = Runner::new(options);
+        let stop = Arc::new(AtomicBool::new(false));
+        if !options.once {
+            watch_stdin(stop.clone());
+        }
+        let start = runner.started;
+        let mut next_emit = start;
+        let mut initial = true;
+        loop {
+            let now = Instant::now();
+            let now_ms = runner.clock_ms(now);
+            if !options.once && stop.load(Ordering::SeqCst) {
+                break;
+            }
+            runner.drain_events(now);
+            runner.flush_dirty(now, now_ms);
+            if now.duration_since(runner.last_sweep) >= SWEEP {
+                runner.sweep(now);
+                runner.last_sweep = now;
+            }
+            let rescan_due = runner.rescan_at.is_some_and(|at| now >= at)
+                || now.duration_since(runner.last_scan) >= FULL_RESCAN;
+            if rescan_due {
+                runner.rescan(now);
+            }
+            if options.once || now >= next_emit {
+                let snapshot = runner.snapshot(now_ms, initial);
+                runner.write(out, &snapshot)?;
+                runner.sequence += 1;
+                initial = false;
+                if options.once {
+                    break;
+                }
+                next_emit = now + options.interval;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
+    fn new(options: &WatchOptions) -> Self {
+        let started = Instant::now();
+        let now_ms = options.now.timestamp_millis();
+        let since_ms = options.since.timestamp_millis();
+        let mut runner = Runner {
+            options: options.clone(),
+            since_ms,
+            started,
+            base: options.now,
+            index: HashMap::new(),
+            dir_ids: HashMap::new(),
+            file_ids: HashMap::new(),
+            stem_ids: HashMap::new(),
+            dirty: HashMap::new(),
+            stamps: HashMap::new(),
+            scan_notes: BTreeSet::new(),
+            runtime_notes: BTreeSet::new(),
+            _watcher: None,
+            events: mpsc::channel::<PathBuf>().1,
+            rescan_at: None,
+            last_sweep: started,
+            last_scan: started,
+            sequence: 0,
+        };
+        runner.rescan(started);
+        if !options.once {
+            runner.install_watcher();
+        }
+        // The first snapshot must be useful immediately, so analyze the active
+        // candidates now instead of waiting for the debounce tick.
+        let mut unknown_budget = UNKNOWN_CLOCK_BUDGET;
+        let ready: Vec<SessionRef> = runner
+            .index
+            .values()
+            .filter(|entry| {
+                entry.live.is_none() && {
+                    let known = entry.reference.updated_at.is_some();
+                    if known {
+                        runner.candidate(&entry.reference)
+                    } else if unknown_budget > 0 {
+                        unknown_budget -= 1;
+                        runner.candidate(&entry.reference)
+                    } else {
+                        false
+                    }
+                }
+            })
+            .map(|entry| entry.reference.clone())
+            .collect();
+        for reference in ready {
+            let report = SessionAnalyzer::report(&reference);
+            if let Some(entry) = runner.index.get_mut(&reference.id) {
+                entry.live = Some(LiveSession::from_report(&report, now_ms));
+            }
+            runner.dirty.remove(&reference.id);
+        }
+        runner.stamps = runner.current_stamps();
+        runner
+    }
+
+    fn clock_ms(&self, now: Instant) -> i64 {
+        self.base
+            .timestamp_millis()
+            .saturating_add(now.duration_since(self.started).as_millis() as i64)
+    }
+
+    fn candidate(&self, reference: &SessionRef) -> bool {
+        if reference.is_noise() {
+            return false;
+        }
+        match reference.updated_at {
+            Some(updated) => updated.timestamp_millis() >= self.since_ms,
+            None => true,
+        }
+    }
+
+    fn install_watcher(&mut self) {
+        let (sender, receiver) = mpsc::channel();
+        self.events = receiver;
+        let watcher = RecommendedWatcher::new(
+            move |result: notify::Result<notify::Event>| {
+                if let Ok(event) = result {
+                    for path in event.paths {
+                        let _ = sender.send(path);
+                    }
+                }
+            },
+            Config::default(),
+        );
+        let mut watcher = match watcher {
+            Ok(watcher) => watcher,
+            Err(error) => {
+                self.runtime_notes
+                    .insert(format!("live filesystem watch unavailable: {error}"));
+                return;
+            }
+        };
+        let mut watched = 0usize;
+        let mut seen = HashSet::new();
+        for root in watch_roots(&self.options.roots) {
+            if !seen.insert(root.clone()) {
+                continue;
+            }
+            if !root.is_dir() {
+                continue;
+            }
+            if let Err(error) = watcher.watch(&root, RecursiveMode::Recursive) {
+                self.runtime_notes
+                    .insert(format!("could not watch {}: {error}", root.display()));
+            } else {
+                watched += 1;
+            }
+        }
+        if watched == 0 {
+            self.runtime_notes
+                .insert("no session directory could be watched; relying on rescans".into());
+        }
+        self._watcher = Some(watcher);
+    }
+
+    fn rescan(&mut self, now: Instant) {
+        let scan = LibraryScanner::scan(&self.options.roots);
+        self.scan_notes = scan.notes.into_iter().collect();
+        let old = std::mem::take(&mut self.index);
+        let mut index = HashMap::new();
+        let mut unknown_budget = UNKNOWN_CLOCK_BUDGET;
+        for reference in scan.sessions {
+            let previous = old.get(&reference.id);
+            let keep = previous.and_then(|entry| {
+                if entry.reference.fingerprint == reference.fingerprint {
+                    entry.live.clone()
+                } else {
+                    None
+                }
+            });
+            let mut candidate = self.candidate(&reference);
+            if reference.updated_at.is_none() {
+                if unknown_budget == 0 {
+                    candidate = false;
+                } else {
+                    unknown_budget -= 1;
+                }
+            }
+            if keep.is_none() && candidate {
+                self.dirty.insert(reference.id.clone(), now);
+            }
+            let id = reference.id.clone();
+            index.insert(
+                id,
+                IndexEntry {
+                    reference,
+                    live: keep,
+                },
+            );
+        }
+        self.index = index;
+        self.dirty.retain(|id, _| self.index.contains_key(id));
+        self.rebuild_locators();
+        self.stamps = self.current_stamps();
+        self.last_scan = now;
+        self.rescan_at = None;
+    }
+
+    fn rebuild_locators(&mut self) {
+        self.dir_ids.clear();
+        self.file_ids.clear();
+        self.stem_ids.clear();
+        for (id, entry) in &self.index {
+            let path = locator_path(&entry.reference);
+            if path.is_dir() {
+                self.dir_ids.entry(path).or_default().push(id.clone());
+            } else {
+                self.file_ids
+                    .entry(path.clone())
+                    .or_default()
+                    .push(id.clone());
+                if let (Some(parent), Some(stem)) = (path.parent(), path.file_stem()) {
+                    self.stem_ids
+                        .entry((parent.to_path_buf(), stem.to_string_lossy().into_owned()))
+                        .or_default()
+                        .push(id.clone());
+                }
+            }
+        }
+        for ids in self.dir_ids.values_mut() {
+            ids.sort();
+            ids.dedup();
+        }
+        for ids in self.file_ids.values_mut() {
+            ids.sort();
+            ids.dedup();
+        }
+        for ids in self.stem_ids.values_mut() {
+            ids.sort();
+            ids.dedup();
+        }
+    }
+
+    fn drain_events(&mut self, now: Instant) {
+        while let Ok(path) = self.events.try_recv() {
+            if let Some(ids) = self.file_ids.get(&path) {
+                for id in ids {
+                    self.dirty.insert(id.clone(), now);
+                }
+                continue;
+            }
+            // A sidecar (`.json`, `-wal`, `-shm`) shares the locator's stem, so it
+            // marks that session and not every neighbour in the folder.
+            if let (Some(parent), Some(stem)) = (path.parent(), path.file_stem()) {
+                if let Some(ids) = self
+                    .stem_ids
+                    .get(&(parent.to_path_buf(), stem.to_string_lossy().into_owned()))
+                {
+                    for id in ids {
+                        self.dirty.insert(id.clone(), now);
+                    }
+                    continue;
+                }
+            }
+            let mut current = path.parent();
+            while let Some(dir) = current {
+                if let Some(ids) = self.dir_ids.get(dir) {
+                    for id in ids {
+                        self.dirty.insert(id.clone(), now);
+                    }
+                    break;
+                }
+                current = dir.parent();
+            }
+            if current.is_some() {
+                continue;
+            }
+            if session_candidate_path(&path) {
+                let at = now + UNKNOWN_RESCAN;
+                self.rescan_at = Some(match self.rescan_at {
+                    Some(previous) if previous < at => previous,
+                    _ => at,
+                });
+            }
+        }
+    }
+
+    fn flush_dirty(&mut self, now: Instant, now_ms: i64) {
+        let ready: Vec<String> = self
+            .dirty
+            .iter()
+            .filter(|(_, at)| now.duration_since(**at) >= DEBOUNCE)
+            .map(|(id, _)| id.clone())
+            .take(MAX_ANALYSES_PER_TICK)
+            .collect();
+        for id in ready {
+            self.dirty.remove(&id);
+            let Some(entry) = self.index.get(&id) else {
+                continue;
+            };
+            let reference = entry.reference.clone();
+            let report = SessionAnalyzer::report(&reference);
+            let live = LiveSession::from_report(&report, now_ms);
+            if let Some(entry) = self.index.get_mut(&id) {
+                entry.live = Some(live);
+            }
+        }
+    }
+
+    fn sweep(&mut self, now: Instant) {
+        let current = self.current_stamps();
+        for (id, stamp) in &current {
+            let previous = self.stamps.get(id).copied().flatten();
+            if *stamp != previous && stamp.is_some() {
+                self.dirty.entry(id.clone()).or_insert(now);
+            }
+        }
+        self.stamps = current;
+    }
+
+    /// The newest mtime in a session folder, or a file's own mtime. It is only a
+    /// dirty signal; state ages come from provider clocks.
+    fn current_stamps(&self) -> HashMap<String, Option<SystemTime>> {
+        self.index
+            .iter()
+            .filter(|(_, entry)| entry.live.is_some())
+            .map(|(id, entry)| (id.clone(), stamp_of(&entry.reference)))
+            .collect()
+    }
+
+    fn snapshot(&self, now_ms: i64, initial: bool) -> LiveSnapshot {
+        let sessions: Vec<LiveSession> = self
+            .index
+            .values()
+            .filter_map(|entry| entry.live.clone())
+            .filter(|live| live.last_activity_at.is_some_and(|at| at >= self.since_ms))
+            .collect();
+        let mut notes: Vec<String> = self.scan_notes.iter().cloned().collect();
+        notes.extend(self.runtime_notes.iter().cloned());
+        notes.sort();
+        LiveSnapshot::new(
+            self.sequence,
+            now_ms,
+            initial,
+            (self.base.timestamp_millis() - self.since_ms).max(0),
+            sessions,
+            notes,
+        )
+    }
+
+    fn write(&self, out: &mut impl Write, snapshot: &LiveSnapshot) -> std::io::Result<()> {
+        if self.options.json {
+            let mut value = snapshot.to_value();
+            sort_value(&mut value);
+            let text = serde_json::to_string(&value).unwrap_or_default();
+            writeln!(out, "{text}")?;
+        } else {
+            write!(out, "{}", snapshot_text(snapshot))?;
+        }
+        out.flush()
+    }
+}
+
+fn watch_stdin(stop: Arc<AtomicBool>) {
+    if std::io::stdin().is_terminal() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin();
+        let mut buffer = [0u8; 256];
+        loop {
+            match stdin.read(&mut buffer) {
+                Ok(0) | Err(_) => {
+                    stop.store(true, Ordering::SeqCst);
+                    break;
+                }
+                Ok(_) => {}
+            }
+        }
+    });
+}
+
+fn watch_roots(roots: &LibraryRoots) -> Vec<PathBuf> {
+    vec![
+        roots.grok.join("sessions"),
+        roots.kiro.join("sessions"),
+        roots.omp.join("agent/sessions"),
+        roots.pi.join("agent/sessions"),
+        roots.devin.join("cli/transcripts"),
+        roots.dsh.join("sessions"),
+        roots.claude.join("projects"),
+        roots.codex.join("sessions"),
+        roots.cursor.clone(),
+        roots.qoder.join("projects"),
+        roots.qoder_ide.clone(),
+    ]
+}
+
+fn locator_path(reference: &SessionRef) -> PathBuf {
+    let locator = match reference.locator.split_once('#') {
+        Some((path, _)) => path,
+        None => reference.locator.as_str(),
+    };
+    PathBuf::from(locator)
+}
+
+fn stamp_of(reference: &SessionRef) -> Option<SystemTime> {
+    let path = locator_path(reference);
+    let metadata = std::fs::metadata(&path).ok()?;
+    if metadata.is_file() {
+        return metadata.modified().ok();
+    }
+    let mut newest = metadata.modified().ok();
+    let entries = std::fs::read_dir(&path).ok()?;
+    for entry in entries.flatten() {
+        if let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) {
+            newest = Some(match newest {
+                Some(previous) if previous > modified => previous,
+                _ => modified,
+            });
+        }
+    }
+    newest
+}
+
+/// An event that cannot be matched to a known session but could be a new one.
+fn session_candidate_path(path: &Path) -> bool {
+    let text = path.to_string_lossy().to_lowercase();
+    let marker = [
+        "/sessions/",
+        "/projects/",
+        "/transcripts/",
+        "/chats/",
+        "ai-code-tracking",
+        "main.sqlite",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle));
+    if !marker {
+        return false;
+    }
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    name.ends_with(".jsonl")
+        || name.ends_with(".json")
+        || name.ends_with(".db")
+        || name.ends_with(".db-wal")
+        || name.ends_with(".db-shm")
+        || name.ends_with(".zst")
+        || name.ends_with(".zstd")
+        || name == "main.sqlite"
+        || name == "main.sqlite-wal"
+        || name == "main.sqlite-shm"
+}
+
+fn snapshot_text(snapshot: &LiveSnapshot) -> String {
+    let mut lines = vec![format!(
+        "live sessions {}  ({} working)",
+        snapshot.sessions.len(),
+        snapshot
+            .sessions
+            .iter()
+            .filter(|session| session.state == crate::live::LiveState::Working)
+            .count()
+    )];
+    if snapshot.sessions.is_empty() {
+        lines.push("no active sessions".into());
+    }
+    for session in &snapshot.sessions {
+        let age = session.idle_ms.map(age_text).unwrap_or_else(|| "-".into());
+        let context = session
+            .context_percent
+            .map(|percent| format!("{percent:.0}%"))
+            .unwrap_or_else(|| "-".into());
+        lines.push(format!(
+            "{:<8} {:<12} {:<40} ctx {:<5} {}",
+            session.state.raw(),
+            session.source,
+            truncate(&session.title, 40),
+            context,
+            age
+        ));
+    }
+    for note in &snapshot.notes {
+        lines.push(format!("note: {note}"));
+    }
+    format!("{}\n", lines.join("\n"))
+}
+
+fn truncate(text: &str, width: usize) -> String {
+    let mut out = String::new();
+    for (index, character) in text.chars().enumerate() {
+        if index >= width {
+            out.push('…');
+            break;
+        }
+        out.push(character);
+    }
+    out
+}
+
+fn age_text(milliseconds: i64) -> String {
+    let seconds = (milliseconds / 1000).max(0);
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3600 {
+        format!("{}m", seconds / 60)
+    } else {
+        format!("{}h", seconds / 3600)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::environment::LibraryRoots;
+
+    fn roots() -> LibraryRoots {
+        LibraryRoots {
+            grok: PathBuf::from("/nonexistent/grok"),
+            kiro: PathBuf::from("/nonexistent/kiro"),
+            omp: PathBuf::from("/nonexistent/omp"),
+            pi: PathBuf::from("/nonexistent/pi"),
+            devin: PathBuf::from("/nonexistent/devin"),
+            dsh: PathBuf::from("/nonexistent/dsh"),
+            claude: PathBuf::from("/nonexistent/claude"),
+            codex: PathBuf::from("/nonexistent/codex"),
+            cursor: PathBuf::from("/nonexistent/cursor"),
+            qoder: PathBuf::from("/nonexistent/qoder"),
+            qoder_ide: PathBuf::from("/nonexistent/qoder-ide"),
+        }
+    }
+
+    #[test]
+    fn session_candidates_are_transcripts_and_databases() {
+        assert!(session_candidate_path(Path::new(
+            "/home/u/.claude/projects/p/abc.jsonl"
+        )));
+        assert!(session_candidate_path(Path::new(
+            "/home/u/.codex/sessions/2026/10/27/rollout.jsonl.zst"
+        )));
+        assert!(session_candidate_path(Path::new(
+            "/home/u/Library/Application Support/com.qoder.app.stable/main.sqlite"
+        )));
+        assert!(!session_candidate_path(Path::new(
+            "/home/u/.grok/settings.json"
+        )));
+        assert!(!session_candidate_path(Path::new(
+            "/home/u/.grok/sessions/log.txt"
+        )));
+    }
+
+    #[test]
+    fn once_prints_one_snapshot_with_no_sessions() {
+        let options = WatchOptions {
+            roots: roots(),
+            since: Utc::now() - chrono::Duration::minutes(30),
+            interval: Duration::from_secs(2),
+            once: true,
+            json: true,
+            now: Utc::now(),
+        };
+        let mut out = Vec::new();
+        assert_eq!(run_watch(&options, &mut out), 0);
+        let text = String::from_utf8(out).unwrap();
+        let value: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(value["type"], "snapshot");
+        assert_eq!(value["sessions"].as_array().unwrap().len(), 0);
+    }
+}

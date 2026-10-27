@@ -15,6 +15,8 @@ pub struct LibraryRoots {
     pub claude: PathBuf,
     pub codex: PathBuf,
     pub cursor: PathBuf,
+    pub qoder: PathBuf,
+    pub qoder_ide: PathBuf,
 }
 
 impl LibraryRoots {
@@ -30,6 +32,8 @@ impl LibraryRoots {
             claude: home.join(".claude"),
             codex: home.join(".codex"),
             cursor: home.join(".cursor"),
+            qoder: home.join(".qoder"),
+            qoder_ide: home.join("Library/Application Support/com.qoder.app.stable"),
         }
     }
 

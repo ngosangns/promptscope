@@ -3,12 +3,12 @@
 # Promptscope
 
 Measures what takes up the context of your **Grok**, **Kiro**, **OMP**, **Pi**, **Devin**, **DSH**,
-**Claude Code**, **Codex**, and **Cursor** sessions on this machine — standing prompt (system,
+**Claude Code**, **Codex**, **Cursor**, and **Qoder** sessions on this machine — standing prompt (system,
 skills, MCP catalog, rules, tools) and transcript size.
 
 It reads local logs only. It never sends a session anywhere.
 
-The measuring code lives in `rust/promptscope-core`. The CLI is `rust/promptscope-cli` (`sessions`, `scan`, `report`, `api`, `skill`, `update`). The window is `promptscope-gpui` in the sibling repo `ns-gpui`; this repo has no UI. How the layers depend on each other is described in [ARCHITECTURE.md](ARCHITECTURE.md).
+The measuring code lives in `rust/promptscope-core`. The CLI is `rust/promptscope-cli` (`sessions`, `scan`, `report`, `watch`, `api`, `skill`, `update`). The window is `promptscope-gpui` in `apps/promptscope-gpui`. The window's menu-bar tray reads `promptscope watch`, so keep the installed CLI current. How the layers depend on each other is described in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## What Promptscope measures
 
@@ -43,6 +43,8 @@ The **transcript** is the total text in the log (user, assistant, tool results, 
 **Codex** (`~/.codex/sessions`) writes a rollout JSONL, sometimes `.zst`. The standing prompt is `session_meta.instructions` plus `base_instructions`, the `AGENTS.md` that arrives as `turn_context.user_instructions`, and the tool schemas in `turn_context.tools`. `input_tokens` of the last `token_count` event is the recorded prompt size; the cached prefix is already inside it. `model_context_window` gives the context size, so the percent is computed. Function calls, reasoning, tool outputs, compactions, aborts and errors are all read.
 
 **Cursor** (`~/.cursor/projects`) writes `agent-transcripts/<id>/<id>.jsonl` with only `role` and `content`: no timestamps, tool results, model, token counts or system prompt. The app measures the transcript, turns, tool calls, the `SKILL.md` files the agent read, and MCP servers from the project cache (`mcps/<server>/tools/*.json`). The optional `ai-tracking/ai-code-tracking.db` supplies title, model and update time when it has them; the DB is opened read-only and is never required.
+
+**Qoder** has two stores. The CLI (`~/.qoder/projects`) writes a Claude-Code-shaped JSONL per session with messages, tool calls and results, thinking, attachments and `runtime-config`. It records no system prompt and no absolute token counts: `usage.input_tokens` and `output_tokens` are zero, and the only measurement is `context_usage_ratio`, a fraction of `runtime-config.contextWindow` (prompt tokens are derived from the two; if a build ever records real input tokens they win). Streamed assistant rows repeat the same `message.id` and are collapsed before counting. Retries, API errors, aborted replies and recorded credits become trajectory entries and notes, and a transcript counts as a subagent only when every visible row is a sidechain. The IDE (`~/Library/Application Support/com.qoder.app.stable/main.sqlite`) stores the same conversations in SQLite plus a context snapshot whose `percentage` and category shares are populated while every token count is zero (`tokenCountsAvailable` false); when a build populates the section, skill, MCP or tool lists they are measured, and `chat_model_preferences.context_window` supplies a window. Archived rows are still read; deleted rows are skipped. The CLI is authoritative: every JSONL is `qoder-cli`, enriched with the IDE title, model, cwd and percentage; `qoder-ide` lists only sessions that have no JSONL, so no session appears twice. The IDE database is opened read-only.
 
 Tokens marked `~` are `byte / 4`. That is not the model's tokenizer. For Kiro CLI, if the sidecar has a token window, that number is reported separately. Claude Code and Codex report the provider's own input-token number instead.
 
@@ -104,7 +106,8 @@ promptscope sessions list [--json] [--source S] [--since ISO|7d] [--cwd PATH] [-
 promptscope sessions show <id> [--json]
 promptscope scan [--json]
 promptscope report <id> [--json] [--section NAME] [--summary] [--no-text] [--max-bytes N]
-promptscope report grok|kiro-ide|kiro-cli|omp|pi|devin|dsh|claude-code|codex|cursor <path> [--json] [--section NAME] [--summary] [--no-text] [--max-bytes N]
+promptscope report grok|kiro-ide|kiro-cli|omp|pi|devin|dsh|claude-code|codex|cursor|qoder-ide|qoder-cli <path> [--json] [--section NAME] [--summary] [--no-text] [--max-bytes N]
+promptscope watch [--json] [--interval 2s] [--since ISO|30m] [--once]
 promptscope api [--json] [--provider ID]
 promptscope skill install [--dest DIR] [--json] [--dry-run]
 promptscope skill check [--dest DIR] [--json]
@@ -114,7 +117,7 @@ promptscope schema [--json] [<command>]
 promptscope --version
 ```
 
-`sessions list` prints one line per session, newest first: id, updated time, source, transcript bytes, cwd, title. The id is `<source>:<session>` (`grok:…`, `kiro-ide:…`, `kiro-cli:…`, `omp:…`, `pi:…`, `devin:…`, `dsh:…`, `claude-code:…`, `codex:…`, `cursor:…`). Subagents and sessions under `/tmp` or `/var/folders` are hidden unless the matching flag is set. `--query` matches title, cwd, id, model, agent, and source. It does not read transcript text. `--json` prints `{"sessions":[...]}`.
+`sessions list` prints one line per session, newest first: id, updated time, source, transcript bytes, cwd, title. The id is `<source>:<session>` (`grok:…`, `kiro-ide:…`, `kiro-cli:…`, `omp:…`, `pi:…`, `devin:…`, `dsh:…`, `claude-code:…`, `codex:…`, `cursor:…`, `qoder-ide:…`, `qoder-cli:…`). Subagents and sessions under `/tmp` or `/var/folders` are hidden unless the matching flag is set. `--query` matches title, cwd, id, model, agent, and source. It does not read transcript text. `--json` prints `{"sessions":[...]}`.
 
 `sessions show <id>` prints that one row plus the same summary numbers as `report --summary`. A missing id exits 3.
 
@@ -136,6 +139,8 @@ empty cli skipped 11409
 `report ... --json` with no extra flags writes one object with the keys `standing`, `transcript`, `sections`, `skills`, `mcp`, `tools`, `turns`, `heavy`, `steering`, `notes`, `contextPercent`, `contextWindow`, `promptTokens`, `truncated` and `entries`. Each entry of `entries` is one trajectory event: `at`, `turn`, `kind`, `label`, `bytes`, `durationMs`, `failed`, `tokens`. The window reads this output. That shape is schema v1 and stays as it is.
 
 `--section` (repeatable, or a comma list) returns only those keys. `--summary` returns totals: standing bytes, transcript composition bytes, estimated tokens (`standing bytes / 4`), context numbers, counts, and the top 5 heavy tool labels with byte sizes and no text. `--no-text` keeps the full shape and sets free-text fields that can hold transcript, user, or tool content to null. `--max-bytes N` shortens arrays until the document fits and sets `truncated` to true. Agents should use `--summary` or `--no-text` unless the user asked for transcript text.
+
+`watch` is the live stream the promptscope menu-bar tray reads. It scans once, keeps the index in memory, follows the session roots with FSEvents, and prints one snapshot per line (NDJSON) every `--interval` until stdin closes or the process is terminated. `--once` prints one snapshot and exits. Each session carries `state` (`working`, `waiting`, `stalled`, `error`, `idle`, `starting`, `unknown`), `idleMs`, `lastEntry`, context numbers and the `locator` that `report <source> <locator>` accepts. A session stays in the stream while its last recorded activity is inside `--since` (default 30 minutes). An unfinished turn with no event for 5 minutes is `stalled`; 15 minutes without events is `idle`, and the tray hides idle rows. Message previews are dropped from `lastEntry.label`, so the stream stays metadata. The snapshot is described by `schemas/v1/watch.json`.
 
 `api` is the shared contract for other agents. `api --json` prints one sorted document: `version`, `commands` (flags, mutates, output JSON Schema), `providers` (storage, files, capabilities such as `promptTokens`, `contextWindow`, `trajectoryClock`, `skills`, `mcp`, `turns`), `report` (the v1 sections and trajectory entry kinds), `privacy` (the free-text fields to redact) and `exitCodes`. `--provider ID` keeps one provider. So an agent can ask "does Codex record a context window?" before reporting that field as missing. The document is described by `schemas/v1/api.json`.
 
@@ -159,6 +164,8 @@ The path is the session's locator:
 | Claude Code | `~/.claude/projects/<encoded cwd>/<session>.jsonl` |
 | Codex | `~/.codex/sessions/YYYY/MM/DD/rollout-…-<session>.jsonl[.zst]` |
 | Cursor | `~/.cursor/projects/<encoded cwd>/agent-transcripts/<id>/<id>.jsonl` |
+| Qoder IDE | `~/Library/Application Support/com.qoder.app.stable/main.sqlite#<session>` |
+| Qoder CLI | `~/.qoder/projects/<encoded cwd>/<session>.jsonl` |
 
 Without an install, run the crate directly: `cargo run --manifest-path rust/Cargo.toml -p promptscope-cli -- report <source> <path>`.
 
@@ -166,10 +173,10 @@ Sessions under `/tmp` (and `/var/folders`) and subagents are marked as noise; th
 
 ## Window
 
-`promptscope-gpui` lives in `../ns-gpui`. It indexes the same session directories with its own Rust scanner, and runs the installed `promptscope` CLI for `report <source> <path> --json` when a session is opened and for `update --check --json` / `update`. The CLI must be installed for session pages to work. Build it from that repo:
+`promptscope-gpui` lives in `apps/promptscope-gpui`. It indexes the same session directories with its own Rust scanner, and runs the installed `promptscope` CLI for `report <source> <path> --json` when a session is opened and for `update --check --json` / `update`. The CLI must be installed for session pages to work. It links the shared chrome crate `ns-ui` from the `ns-gpui` repo. Build it from `apps/promptscope-gpui`:
 
 ```bash
-cargo run --release -p promptscope-gpui      # run from source
+cargo run --release                          # run from source
 task dev:install:promptscope                 # installs "Promptscope Dev.app" into ~/Applications
 ```
 

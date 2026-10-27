@@ -19,6 +19,7 @@ impl EmbeddedSchemas {
             "skill-install" => include_str!("../../../schemas/v1/skill-install.json"),
             "update" => include_str!("../../../schemas/v1/update.json"),
             "version" => include_str!("../../../schemas/v1/version.json"),
+            "watch" => include_str!("../../../schemas/v1/watch.json"),
             _ => return None,
         })
     }

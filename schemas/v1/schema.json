@@ -30,6 +30,7 @@
         "sessions show",
         "scan",
         "report",
+        "watch",
         "update",
         "skill install",
         "skill check",
@@ -48,6 +49,9 @@
           "$ref": "#/$defs/command"
         },
         "report": {
+          "$ref": "#/$defs/command"
+        },
+        "watch": {
           "$ref": "#/$defs/command"
         },
         "update": {

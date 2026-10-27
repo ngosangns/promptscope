@@ -15,10 +15,12 @@ pub enum AgentSource {
     ClaudeCode,
     Codex,
     Cursor,
+    QoderIde,
+    QoderCli,
 }
 
 impl AgentSource {
-    pub const ALL: [AgentSource; 10] = [
+    pub const ALL: [AgentSource; 12] = [
         AgentSource::Grok,
         AgentSource::KiroIde,
         AgentSource::KiroCli,
@@ -29,6 +31,8 @@ impl AgentSource {
         AgentSource::ClaudeCode,
         AgentSource::Codex,
         AgentSource::Cursor,
+        AgentSource::QoderIde,
+        AgentSource::QoderCli,
     ];
 
     pub fn raw(self) -> &'static str {
@@ -43,6 +47,8 @@ impl AgentSource {
             AgentSource::ClaudeCode => "claude-code",
             AgentSource::Codex => "codex",
             AgentSource::Cursor => "cursor",
+            AgentSource::QoderIde => "qoder-ide",
+            AgentSource::QoderCli => "qoder-cli",
         }
     }
 
@@ -58,6 +64,8 @@ impl AgentSource {
             AgentSource::ClaudeCode => "Claude Code",
             AgentSource::Codex => "Codex",
             AgentSource::Cursor => "Cursor",
+            AgentSource::QoderIde => "Qoder IDE",
+            AgentSource::QoderCli => "Qoder CLI",
         }
     }
 
@@ -201,6 +209,32 @@ impl AgentSource {
                 subagents: false,
                 steering: false,
             },
+            AgentSource::QoderIde => ProviderCapabilities {
+                system_prompt: true,
+                standing_prompt: true,
+                prompt_tokens: false,
+                context_window: true,
+                skills: true,
+                mcp: true,
+                tool_definitions: true,
+                trajectory: true,
+                trajectory_clock: true,
+                subagents: true,
+                steering: false,
+            },
+            AgentSource::QoderCli => ProviderCapabilities {
+                system_prompt: false,
+                standing_prompt: false,
+                prompt_tokens: false,
+                context_window: true,
+                skills: true,
+                mcp: true,
+                tool_definitions: false,
+                trajectory: true,
+                trajectory_clock: true,
+                subagents: true,
+                steering: false,
+            },
         }
     }
 
@@ -216,6 +250,10 @@ impl AgentSource {
             AgentSource::ClaudeCode => "~/.claude/projects/<project>/<session>.jsonl",
             AgentSource::Codex => "~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl[.zst]",
             AgentSource::Cursor => "~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl",
+            AgentSource::QoderIde => {
+                "~/Library/Application Support/com.qoder.app.stable/main.sqlite (or Qoder/SharedClientCache/cache/db/local.db)"
+            }
+            AgentSource::QoderCli => "~/.qoder/projects/<project>/<session>.jsonl",
         }
     }
 }

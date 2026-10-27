@@ -6,13 +6,15 @@ use crate::analyzers::dsh::{DshAnalyzer, DshLog};
 use crate::analyzers::grok::GrokAnalyzer;
 use crate::analyzers::kiro::{cli_context, part_text, KiroCliAnalyzer, KiroIdeAnalyzer};
 use crate::analyzers::pi::PiFamilyAnalyzer;
+use crate::analyzers::qoder_cli::QoderCliAnalyzer;
+use crate::analyzers::qoder_ide::QoderIdeAnalyzer;
 use crate::environment::LibraryRoots;
 use crate::json::content_text;
 use crate::models::*;
 use crate::text::*;
 use chrono::{DateTime, Utc};
-use serde_json::Value;
-use std::collections::HashMap;
+use serde_json::{Map, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub struct SessionAnalyzer;
@@ -29,6 +31,8 @@ impl SessionAnalyzer {
             AgentSource::ClaudeCode => ClaudeAnalyzer::report(reference),
             AgentSource::Codex => CodexAnalyzer::report(reference),
             AgentSource::Cursor => CursorAnalyzer::report(reference),
+            AgentSource::QoderIde => QoderIdeAnalyzer::report(reference),
+            AgentSource::QoderCli => QoderCliAnalyzer::report(reference),
         }
     }
 
@@ -42,7 +46,9 @@ impl SessionAnalyzer {
             | AgentSource::Dsh
             | AgentSource::ClaudeCode
             | AgentSource::Codex
-            | AgentSource::Cursor => SessionAnalyzer::report(reference).digest(),
+            | AgentSource::Cursor
+            | AgentSource::QoderIde
+            | AgentSource::QoderCli => SessionAnalyzer::report(reference).digest(),
         }
     }
 }
@@ -120,6 +126,34 @@ impl LibraryScanner {
             sessions.extend(scan_cursor(&cursor, &roots.cursor));
         } else {
             notes.push(format!("Not found: {}.", cursor.display()));
+        }
+
+        let qoder_db = qoder_db(&roots.qoder_ide);
+        let (qoder_ide, ide_note) = match qoder_db.as_deref() {
+            Some(db) => qoder_ide_rows(db),
+            None => (HashMap::new(), None),
+        };
+        if let Some(note) = ide_note {
+            notes.push(note);
+        }
+        if qoder_db.is_none() {
+            notes.push(format!(
+                "Not found: {}.",
+                roots.qoder_ide.join("main.sqlite").display()
+            ));
+        }
+        let qoder = roots.qoder.join("projects");
+        let mut qoder_seen: HashSet<String> = HashSet::new();
+        if qoder.exists() {
+            let (found, empty, seen) = scan_qoder_cli(&qoder, &qoder_ide);
+            sessions.extend(found);
+            skipped += empty;
+            qoder_seen = seen;
+        } else {
+            notes.push(format!("Not found: {}.", qoder.display()));
+        }
+        if let Some(db) = qoder_db {
+            sessions.extend(scan_qoder_ide(&db, &qoder_ide, &qoder_seen));
         }
 
         LibraryScan {
@@ -943,6 +977,358 @@ fn cursor_title(path: &Path) -> Option<String> {
         false
     });
     title
+}
+
+#[derive(Default)]
+struct QoderHeader {
+    id: String,
+    cwd: String,
+    model: Option<String>,
+    custom_title: Option<String>,
+    ai_title: Option<String>,
+    last_prompt: Option<String>,
+    created: Option<DateTime<Utc>>,
+    plain_rows: i64,
+    sidechain_rows: i64,
+}
+
+impl QoderHeader {
+    /// A main transcript embeds its sidechains; only a file whose visible rows
+    /// are all sidechain is a subagent transcript.
+    fn subagent(&self) -> bool {
+        self.sidechain_rows > 0 && self.plain_rows == 0
+    }
+}
+
+#[derive(Default)]
+struct QoderRow {
+    title: String,
+    cwd: String,
+    model: Option<String>,
+    kind: Option<String>,
+    origin: Option<String>,
+    created: Option<DateTime<Utc>>,
+    updated: Option<DateTime<Utc>>,
+    percent: Option<f64>,
+    bytes: i64,
+}
+
+fn qoder_header(path: &Path) -> QoderHeader {
+    let mut header = QoderHeader::default();
+    for_each_line(path, 512 * 1024, |line| {
+        let Some(Value::Object(object)) = JsonFile::line_object(line) else {
+            return true;
+        };
+        fill_qoder_header(&mut header, &object, true);
+        true
+    });
+    for line in tail(path, 256 * 1024).split('\n') {
+        if let Some(Value::Object(object)) = JsonFile::line_object(line) {
+            fill_qoder_header(&mut header, &object, false);
+        }
+    }
+    header
+}
+
+fn fill_qoder_header(header: &mut QoderHeader, object: &Map<String, Value>, head: bool) {
+    if header.id.is_empty() {
+        header.id = non_empty(object.get("sessionId")).unwrap_or_default();
+    }
+    if object
+        .get("isSidechain")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        header.sidechain_rows += 1;
+    } else {
+        header.plain_rows += 1;
+    }
+    if header.cwd.is_empty() {
+        header.cwd = non_empty(object.get("cwd")).unwrap_or_default();
+    }
+    if head && header.created.is_none() {
+        header.created = parse_date(object.get("timestamp"));
+    }
+    match object.get("type").and_then(Value::as_str).unwrap_or("") {
+        "runtime-config" => {
+            if header.model.is_none() {
+                header.model = non_empty(object.get("model"));
+            }
+        }
+        "assistant" => {
+            if header.model.is_none() {
+                header.model = non_empty(
+                    object
+                        .get("message")
+                        .and_then(|message| message.get("model")),
+                );
+            }
+        }
+        "workspace-directories" => {
+            if header.cwd.is_empty() {
+                header.cwd = object
+                    .get("directories")
+                    .and_then(Value::as_array)
+                    .and_then(|directories| directories.first())
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+            }
+        }
+        "custom-title" => header.custom_title = non_empty(object.get("customTitle")),
+        "ai-title" => header.ai_title = non_empty(object.get("aiTitle")),
+        "last-prompt" => header.last_prompt = non_empty(object.get("lastPrompt")),
+        _ => {}
+    }
+}
+
+fn qoder_title(header: &QoderHeader, ide: Option<&QoderRow>, fallback: &str) -> String {
+    header
+        .custom_title
+        .clone()
+        .or_else(|| header.ai_title.clone())
+        .or_else(|| {
+            header
+                .last_prompt
+                .as_deref()
+                .map(|prompt| preview(prompt, 90))
+        })
+        .or_else(|| {
+            ide.map(|row| row.title.clone())
+                .filter(|title| !title.is_empty())
+        })
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn scan_qoder_cli(
+    root: &Path,
+    ide: &HashMap<String, QoderRow>,
+) -> (Vec<SessionRef>, i64, HashSet<String>) {
+    let mut found: HashMap<String, (PathBuf, QoderHeader)> = HashMap::new();
+    let mut skipped = 0i64;
+    for file in walk_files(root) {
+        if file.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+            continue;
+        }
+        if file_size(&file) == 0 {
+            skipped += 1;
+            continue;
+        }
+        let header = qoder_header(&file);
+        let id = if header.id.is_empty() {
+            file_stem(&file)
+        } else {
+            header.id.clone()
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let replace = match found.get(&id) {
+            Some((existing, _)) => modified_at(existing) < modified_at(&file),
+            None => true,
+        };
+        if replace {
+            found.insert(id, (file, header));
+        }
+    }
+
+    let mut rows: Vec<(String, PathBuf, QoderHeader)> = found
+        .into_iter()
+        .map(|(id, (file, header))| (id, file, header))
+        .collect();
+    rows.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut sessions = Vec::new();
+    let mut seen = HashSet::new();
+    for (id, file, header) in rows {
+        seen.insert(id.clone());
+        let ide_row = ide.get(&id);
+        let fallback = file_stem(&file);
+        let title = qoder_title(&header, ide_row, &fallback);
+        let cwd = if header.cwd.is_empty() {
+            ide_row.map(|row| row.cwd.clone()).unwrap_or_default()
+        } else {
+            header.cwd.clone()
+        };
+        let model = header
+            .model
+            .clone()
+            .or_else(|| ide_row.and_then(|row| row.model.clone()));
+        let modified = modified_at(&file);
+        let updated = match (modified, ide_row.and_then(|row| row.updated)) {
+            (Some(left), Some(right)) => Some(left.max(right)),
+            (left, right) => left.or(right),
+        };
+        let created = header
+            .created
+            .or_else(|| ide_row.and_then(|row| row.created));
+        let locator = file.to_string_lossy().into_owned();
+        let subagent = header.subagent()
+            || ide_row
+                .map(|row| {
+                    row.kind.as_deref() == Some("sideChat")
+                        || row
+                            .origin
+                            .as_deref()
+                            .map(|origin| !origin.is_empty())
+                            .unwrap_or(false)
+                })
+                .unwrap_or(false)
+            || locator.contains("/subagents/");
+        sessions.push(SessionRef {
+            id: format!("qoder-cli:{id}"),
+            source: AgentSource::QoderCli,
+            session_id: id,
+            title,
+            cwd: cwd.clone(),
+            model,
+            agent: None,
+            created_at: created,
+            updated_at: updated,
+            locator,
+            transcript_bytes: file_size(&file),
+            is_subagent: subagent,
+            is_temporary: Paths::is_temporary(&cwd),
+            context_percent: ide_row
+                .and_then(|row| row.percent)
+                .map(|percent| percent * 100.0),
+            fingerprint: format!("{}|{}", file_size(&file), epoch_text(updated)),
+        });
+    }
+    (sessions, skipped, seen)
+}
+
+pub(crate) fn qoder_db(base: &Path) -> Option<PathBuf> {
+    let shared = base
+        .parent()
+        .unwrap_or_else(|| Path::new(""))
+        .join("Qoder/SharedClientCache/cache/db/local.db");
+    [base.join("main.sqlite"), shared]
+        .into_iter()
+        .find(|path| path.exists())
+}
+
+/// Archived sessions stay valid and are the enrichment source for CLI
+/// sessions; only deleted rows are dropped.
+fn qoder_ide_rows(db: &Path) -> (HashMap<String, QoderRow>, Option<String>) {
+    let mut rows = HashMap::new();
+    let Ok(connection) =
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    else {
+        return (
+            rows,
+            Some("The Qoder IDE database is locked or unreadable.".to_string()),
+        );
+    };
+    let Ok(mut statement) = connection.prepare(
+        "select s.session_id, s.title, s.cwd, s.model, s.session_kind, s.origin_session_id,
+                s.created_at, s.updated_at, u.snapshot_json,
+                (select coalesce(sum(m.payload_bytes), 0)
+                   from chat_session_messages m where m.session_id = s.session_id)
+           from chat_sessions s
+           left join chat_session_context_usage u on u.session_id = s.session_id
+             and u.updated_at = (select max(updated_at) from chat_session_context_usage
+                                  where session_id = s.session_id)
+          where s.deleted_at is null",
+    ) else {
+        return (
+            rows,
+            Some(
+                "The Qoder IDE database has no chat_sessions table in a known layout.".to_string(),
+            ),
+        );
+    };
+    let Ok(mapped) = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, Option<String>>(5)?,
+            row.get::<_, Option<i64>>(6)?,
+            row.get::<_, Option<i64>>(7)?,
+            row.get::<_, Option<String>>(8)?,
+            row.get::<_, Option<i64>>(9)?.unwrap_or(0),
+        ))
+    }) else {
+        return (
+            rows,
+            Some("The Qoder IDE session table could not be read.".to_string()),
+        );
+    };
+    for row in mapped.flatten() {
+        let (id, title, cwd, model, kind, origin, created, updated, snapshot, bytes) = row;
+        let snapshot = snapshot.and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let percent = snapshot
+            .as_ref()
+            .and_then(|value| value.get("percentage").and_then(Value::as_f64));
+        let model = model.or_else(|| {
+            snapshot
+                .as_ref()
+                .and_then(|value| value.get("model"))
+                .and_then(Value::as_str)
+                .filter(|model| !model.is_empty())
+                .map(str::to_string)
+        });
+        rows.insert(
+            id,
+            QoderRow {
+                title,
+                cwd,
+                model,
+                kind,
+                origin,
+                created: created.and_then(DateTime::<Utc>::from_timestamp_millis),
+                updated: updated.and_then(DateTime::<Utc>::from_timestamp_millis),
+                percent,
+                bytes,
+            },
+        );
+    }
+    (rows, None)
+}
+
+fn scan_qoder_ide(
+    db: &Path,
+    ide: &HashMap<String, QoderRow>,
+    seen: &HashSet<String>,
+) -> Vec<SessionRef> {
+    let mut rows: Vec<(&String, &QoderRow)> = ide.iter().collect();
+    rows.sort_by(|left, right| left.0.cmp(right.0));
+    let mut sessions = Vec::new();
+    for (id, row) in rows {
+        if seen.contains(id) {
+            continue;
+        }
+        let updated = row.updated.or(row.created);
+        sessions.push(SessionRef {
+            id: format!("qoder-ide:{id}"),
+            source: AgentSource::QoderIde,
+            session_id: id.clone(),
+            title: if row.title.is_empty() {
+                id.clone()
+            } else {
+                row.title.clone()
+            },
+            cwd: row.cwd.clone(),
+            model: row.model.clone(),
+            agent: None,
+            created_at: row.created,
+            updated_at: updated,
+            locator: format!("{}#{id}", db.display()),
+            transcript_bytes: row.bytes,
+            is_subagent: row.kind.as_deref() == Some("sideChat")
+                || row
+                    .origin
+                    .as_deref()
+                    .map(|origin| !origin.is_empty())
+                    .unwrap_or(false),
+            is_temporary: Paths::is_temporary(&row.cwd),
+            context_percent: row.percent.map(|percent| percent * 100.0),
+            fingerprint: format!("{}|{}", epoch_text(updated), row.bytes),
+        });
+    }
+    sessions
 }
 
 /// Cursor names the project directory after its path with `/` replaced by `-`.

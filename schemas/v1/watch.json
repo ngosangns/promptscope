@@ -1,0 +1,259 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ngosangns/promptscope/schemas/v1/watch.json",
+  "title": "watch",
+  "description": "promptscope watch --json. One snapshot per NDJSON line. A session leaves the snapshot when its last recorded activity is older than activeWindowMs. States are derived from the last trajectory entry and idleness; see agents.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "schemaVersion",
+    "sequence",
+    "at",
+    "initial",
+    "activeWindowMs",
+    "idleAfterMs",
+    "stallAfterMs",
+    "sessions",
+    "notes"
+  ],
+  "properties": {
+    "type": {
+      "const": "snapshot"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "0 on the first snapshot, then one more per line."
+    },
+    "at": {
+      "type": "integer",
+      "description": "Watcher clock at emit time, epoch milliseconds."
+    },
+    "initial": {
+      "type": "boolean",
+      "description": "True on the first snapshot only."
+    },
+    "activeWindowMs": {
+      "type": "integer",
+      "description": "Sessions last active longer ago than this are not listed."
+    },
+    "idleAfterMs": {
+      "type": "integer",
+      "description": "No event for this long is idle. The promptscope-gpui tray hides idle rows."
+    },
+    "stallAfterMs": {
+      "type": "integer",
+      "description": "An open turn with no event for this long is stalled."
+    },
+    "sessions": {
+      "type": "array",
+      "description": "Urgent first: error, stalled, working, starting, waiting, idle, unknown; ties by idleMs then id.",
+      "items": {
+        "$ref": "#/$defs/session"
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Scanner and watcher notes, such as a missing provider root or an unavailable filesystem watch."
+    }
+  },
+  "$defs": {
+    "session": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "agent",
+        "contextPercent",
+        "contextWindow",
+        "cwd",
+        "id",
+        "idleMs",
+        "lastActivityAt",
+        "lastEntry",
+        "locator",
+        "model",
+        "promptTokens",
+        "source",
+        "state",
+        "title",
+        "transcriptBytes",
+        "turn",
+        "updatedAt"
+      ],
+      "properties": {
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contextPercent": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "contextWindow": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Working directory recorded in the log. Empty when the log has none."
+        },
+        "id": {
+          "type": "string",
+          "description": "Window id <source>:<session>, the same id sessions list prints."
+        },
+        "idleMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Now minus lastActivityAt. Null when the provider records no clock."
+        },
+        "lastActivityAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Epoch milliseconds from the last trajectory entry or the session update time. Never in the future."
+        },
+        "lastEntry": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "at",
+            "durationMs",
+            "failed",
+            "kind",
+            "label",
+            "tokens",
+            "turn"
+          ],
+          "properties": {
+            "at": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "durationMs": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "failed": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "user",
+                "reasoning",
+                "assistant",
+                "tool",
+                "subagent",
+                "compaction",
+                "approval",
+                "retry",
+                "error",
+                "job",
+                "notice"
+              ]
+            },
+            "label": {
+              "type": "string",
+              "description": "Tool name or event label. User, assistant, and reasoning previews are omitted, so this stays metadata."
+            },
+            "tokens": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "turn": {
+              "type": "integer"
+            }
+          }
+        },
+        "locator": {
+          "type": "string",
+          "description": "Pass to report <source> <locator> to rebuild the full report."
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "promptTokens": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "grok",
+            "kiro-ide",
+            "kiro-cli",
+            "omp",
+            "pi",
+            "devin",
+            "dsh",
+            "claude-code",
+            "codex",
+            "cursor",
+            "qoder-ide",
+            "qoder-cli"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "starting",
+            "working",
+            "waiting",
+            "stalled",
+            "error",
+            "idle",
+            "unknown"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "description": "Title from session metadata. This can be user text."
+        },
+        "transcriptBytes": {
+          "type": "integer"
+        },
+        "turn": {
+          "type": "integer",
+          "description": "Turn of the last trajectory entry, or 0 when there is none."
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "ISO 8601 UTC, or null when the log has no update time."
+        }
+      }
+    }
+  }
+}

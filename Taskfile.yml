@@ -1,7 +1,7 @@
 version: '3'
 
 # The analyzer and CLI live in rust/. The window is promptscope-gpui
-# in the sibling repo ns-gpui.
+# in apps/promptscope-gpui.
 
 tasks:
   default:
@@ -73,7 +73,7 @@ tasks:
       - ./scripts/release-local.sh --publish
 
   dev:install:
-    desc: Build the GUI from ../ns-gpui and install "Promptscope Dev.app" into ~/Applications
+    desc: Build the GUI in apps/promptscope-gpui and install "Promptscope Dev.app" into ~/Applications
     cmds:
       - ../ns-gpui/scripts/install-dev.sh promptscope
 

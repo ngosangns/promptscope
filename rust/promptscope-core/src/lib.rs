@@ -4,14 +4,18 @@ pub mod commands;
 pub mod contract;
 pub mod environment;
 pub mod json;
+pub mod live;
 pub mod models;
 pub mod order;
 pub mod report_json;
 pub mod scanner;
 pub mod text;
+pub mod watch;
 pub mod zstd;
 
 pub use contract::{Action, PromptscopeDispatch};
 pub use environment::{LibraryRoots, PromptscopeEnvironment};
+pub use live::{LiveSession, LiveSnapshot, LiveState};
 pub use models::*;
 pub use scanner::{LibraryScanner, SessionAnalyzer};
+pub use watch::{run_watch, WatchOptions};

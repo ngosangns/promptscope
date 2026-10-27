@@ -8,10 +8,12 @@ use crate::models::{AgentSource, LibraryScan, SessionRef, SessionReport, Traject
 use crate::report_json::ReportJSON;
 use crate::scanner::SessionAnalyzer;
 use crate::text::{dates_parse, file_size, for_each_line, is_dir, utc_string, JsonFile};
+use crate::watch::WatchOptions;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration as StdDuration;
 
 // ---------------------------------------------------------------- parsing
 
@@ -217,6 +219,79 @@ fn scan_text(scan: &LibraryScan) -> String {
     lines.push(format!("empty cli skipped {}", scan.skipped_empty_cli));
     lines.extend(scan.notes.iter().cloned());
     format!("{}\n", lines.join("\n"))
+}
+
+// ---------------------------------------------------------------- watch
+
+pub fn watch_command(args: &[String], environment: &PromptscopeEnvironment) -> Action {
+    let parsed = parse_command(args, &["json", "once"], &["interval", "since"], &[]);
+    if parsed.help {
+        return ok(format!("{}\n", PromptscopeDispatch::watch_help()));
+    }
+    if let Some(problem) = parsed.problem {
+        return usage(&problem, "run: promptscope watch --help", parsed.json);
+    }
+    if let Some(extra) = parsed.positionals.first() {
+        return usage(
+            &format!("unexpected argument: {extra}"),
+            "run: promptscope watch --help",
+            parsed.json,
+        );
+    }
+    let since = match parsed.values.get("since") {
+        Some(text) => match parse_since(text, environment.now) {
+            Some(date) => date,
+            None => {
+                return usage(
+                    &format!("--since needs an ISO 8601 time or a span such as 30m: {text}"),
+                    "run: promptscope watch --help",
+                    parsed.json,
+                )
+            }
+        },
+        None => environment.now - Duration::minutes(30),
+    };
+    let interval = match parsed.values.get("interval") {
+        Some(text) => match parse_interval(text) {
+            Some(interval) => interval,
+            None => {
+                return usage(
+                    &format!("--interval needs ms, s, or m and at least 250ms: {text}"),
+                    "run: promptscope watch --help",
+                    parsed.json,
+                )
+            }
+        },
+        None => StdDuration::from_secs(2),
+    };
+    Action::Watch(Box::new(WatchOptions {
+        roots: environment.roots.clone(),
+        since,
+        interval,
+        once: parsed.bools.contains("once"),
+        json: parsed.json,
+        now: environment.now,
+    }))
+}
+
+/// `250ms`, `2s`, `1m`, or bare milliseconds.
+fn parse_interval(text: &str) -> Option<StdDuration> {
+    let text = text.trim();
+    let (number, unit_ms) = if let Some(number) = text.strip_suffix("ms") {
+        (number, 1u64)
+    } else if let Some(number) = text.strip_suffix('s') {
+        (number, 1_000)
+    } else if let Some(number) = text.strip_suffix('m') {
+        (number, 60_000)
+    } else {
+        (text, 1)
+    };
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let count: u64 = number.parse().ok()?;
+    let millis = count.checked_mul(unit_ms)?;
+    (millis >= 250).then(|| StdDuration::from_millis(millis))
 }
 
 // ---------------------------------------------------------------- sessions
@@ -853,22 +928,43 @@ fn report_by_path(source_arg: &str, path_arg: &str) -> Loaded {
     let Some(source) = AgentSource::parse(source_name) else {
         return Loaded::InvalidId;
     };
-    let path = standard_path(path_arg);
+    let path_text = if source == AgentSource::QoderIde {
+        path_arg
+            .rsplit_once('#')
+            .map(|(db, _)| db)
+            .unwrap_or(path_arg)
+    } else {
+        path_arg
+    };
+    let path = standard_path(path_text);
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let ide_id = if source == AgentSource::QoderIde {
+        path_arg
+            .rsplit_once('#')
+            .map(|(_, id)| id.to_string())
+            .filter(|id| !id.is_empty())
+    } else {
+        None
+    };
+    let session_id = ide_id.clone().unwrap_or_else(|| name.clone());
+    let locator = match &ide_id {
+        Some(id) => format!("{}#{id}", path.display()),
+        None => path.to_string_lossy().into_owned(),
+    };
     let reference = SessionRef {
         id: format!("{}:cli", source.raw()),
         source,
-        session_id: name.clone(),
-        title: name,
+        session_id,
+        title: ide_id.unwrap_or(name),
         cwd: String::new(),
         model: None,
         agent: None,
         created_at: None,
         updated_at: None,
-        locator: path.to_string_lossy().into_owned(),
+        locator,
         transcript_bytes: 0,
         is_subagent: false,
         is_temporary: false,
@@ -927,8 +1023,34 @@ fn log_status(reference: &SessionRef) -> LogRead {
                 None => LogRead::Unparsable,
             }
         }
-        AgentSource::Omp | AgentSource::Pi | AgentSource::ClaudeCode | AgentSource::Cursor => {
-            json_lines(url)
+        AgentSource::Omp
+        | AgentSource::Pi
+        | AgentSource::ClaudeCode
+        | AgentSource::Cursor
+        | AgentSource::QoderCli => json_lines(url),
+        AgentSource::QoderIde => {
+            let Some((db, id)) = reference.locator.rsplit_once('#') else {
+                return LogRead::Missing;
+            };
+            let db = Path::new(db);
+            if !db.exists() {
+                return LogRead::Missing;
+            }
+            let Ok(connection) = rusqlite::Connection::open_with_flags(
+                db,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            ) else {
+                return LogRead::Unparsable;
+            };
+            match connection.query_row(
+                "select 1 from chat_sessions where session_id = ?1",
+                [id],
+                |row| row.get::<_, i64>(0),
+            ) {
+                Ok(_) => LogRead::Ready,
+                Err(rusqlite::Error::QueryReturnedNoRows) => LogRead::Missing,
+                Err(_) => LogRead::Unparsable,
+            }
         }
         AgentSource::Devin => {
             if !url.exists() {
@@ -1384,6 +1506,10 @@ fn provider_root(roots: &crate::environment::LibraryRoots, source: AgentSource) 
         AgentSource::ClaudeCode => roots.claude.join("projects"),
         AgentSource::Codex => roots.codex.join("sessions"),
         AgentSource::Cursor => roots.cursor.join("projects"),
+        AgentSource::QoderIde => {
+            crate::scanner::qoder_db(&roots.qoder_ide).unwrap_or_else(|| roots.qoder_ide.clone())
+        }
+        AgentSource::QoderCli => roots.qoder.join("projects"),
     }
 }
 

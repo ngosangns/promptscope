@@ -4,7 +4,9 @@
 mod support;
 
 use promptscope_core::assets::{EmbeddedSchemas, EmbeddedSkill};
-use promptscope_core::{Action, PromptscopeDispatch, PromptscopeEnvironment};
+use promptscope_core::{
+    run_watch, Action, PromptscopeDispatch, PromptscopeEnvironment, WatchOptions,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -22,7 +24,23 @@ fn run(environment: &PromptscopeEnvironment, args: &[&str]) -> (i32, String, Str
             stderr,
         } => (code, stdout, stderr),
         Action::Update(_) => panic!("{args:?} reached the updater"),
+        Action::Watch(_) => panic!("{args:?} reached the live watcher"),
     }
+}
+
+fn watch_options(environment: &PromptscopeEnvironment, args: &[&str]) -> WatchOptions {
+    let argv: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    match PromptscopeDispatch::dispatch(&argv, VERSION, environment) {
+        Action::Watch(options) => *options,
+        other => panic!("{args:?} did not reach the watcher: {other:?}"),
+    }
+}
+
+fn watch_once(environment: &PromptscopeEnvironment, args: &[&str]) -> String {
+    let options = watch_options(environment, args);
+    let mut out = Vec::new();
+    assert_eq!(run_watch(&options, &mut out), 0, "{args:?}");
+    String::from_utf8(out).expect("utf-8 snapshot")
 }
 
 fn run_ok(environment: &PromptscopeEnvironment, args: &[&str]) -> String {
@@ -192,6 +210,7 @@ fn version_and_schema() {
         "sessions show  R  shows one session and its summary\n",
         "scan  R  counts sessions per source\n",
         "report  R  measures one session\n",
+        "watch  R  streams live session snapshots\n",
         "update  M  downloads and installs the latest release\n",
         "skill install  M  writes the promptscope skill\n",
         "skill check  R  compares the installed skill with this binary\n",
@@ -215,6 +234,7 @@ fn version_and_schema() {
             "sessions show",
             "scan",
             "report",
+            "watch",
             "update",
             "skill install",
             "skill check",
@@ -231,6 +251,7 @@ fn version_and_schema() {
         ("sessions show", "sessions-show"),
         ("scan", "scan"),
         ("report", "report"),
+        ("watch", "watch"),
         ("update", "update"),
         ("skill install", "skill-install"),
         ("skill check", "skill-check"),
@@ -252,6 +273,10 @@ fn version_and_schema() {
         json!(["--check", "--json", "--force"])
     );
     assert_eq!(commands["api"]["flags"], json!(["--json", "--provider"]));
+    assert_eq!(
+        commands["watch"]["flags"],
+        json!(["--json", "--interval", "--since", "--once"])
+    );
     assert_eq!(
         catalog["error"],
         object(EmbeddedSchemas::text("error").unwrap())
@@ -302,6 +327,8 @@ fn scan_text_and_json() {
             "  Claude Code 1\n",
             "  Codex 1\n",
             "  Cursor 1\n",
+            "  Qoder IDE 0\n",
+            "  Qoder CLI 0\n",
             "empty cli skipped 1\n",
         )
     );
@@ -313,7 +340,7 @@ fn scan_text_and_json() {
     assert_eq!(scan["skippedEmptyCli"], 1);
     assert_eq!(scan["notes"], json!([]));
     let by_source = scan["bySource"].as_object().expect("bySource");
-    assert_eq!(by_source.len(), 10);
+    assert_eq!(by_source.len(), 12);
     assert_eq!(by_source["grok"], 2);
     assert_eq!(by_source["pi"], 2);
     assert_eq!(by_source["claude-code"], 1);
@@ -823,7 +850,7 @@ fn api_contract() {
     assert_eq!(api["apiVersion"], 1);
     assert_eq!(api["schemaVersion"], 1);
     assert_eq!(api["version"], VERSION);
-    assert_eq!(api["commands"].as_object().unwrap().len(), 10);
+    assert_eq!(api["commands"].as_object().unwrap().len(), 11);
     assert_eq!(
         api["error"],
         object(EmbeddedSchemas::text("error").unwrap())
@@ -832,7 +859,7 @@ fn api_contract() {
     assert!(!text.contains("zz-transcript"));
 
     let providers = api["providers"].as_array().expect("providers");
-    assert_eq!(providers.len(), 10);
+    assert_eq!(providers.len(), 12);
     assert_eq!(
         providers
             .iter()
@@ -849,6 +876,8 @@ fn api_contract() {
             "claude-code",
             "codex",
             "cursor",
+            "qoder-ide",
+            "qoder-cli",
         ]
     );
     for provider in providers {
@@ -869,6 +898,21 @@ fn api_contract() {
     let codex = providers.iter().find(|row| row["id"] == "codex").unwrap();
     assert_eq!(codex["capabilities"]["contextWindow"], true);
     assert_eq!(codex["capabilities"]["systemPrompt"], true);
+    let qoder_ide = providers
+        .iter()
+        .find(|row| row["id"] == "qoder-ide")
+        .unwrap();
+    assert_eq!(qoder_ide["capabilities"]["systemPrompt"], true);
+    assert_eq!(qoder_ide["capabilities"]["toolDefinitions"], true);
+    assert_eq!(qoder_ide["capabilities"]["contextWindow"], true);
+    assert_eq!(qoder_ide["capabilities"]["promptTokens"], false);
+    let qoder_cli = providers
+        .iter()
+        .find(|row| row["id"] == "qoder-cli")
+        .unwrap();
+    assert_eq!(qoder_cli["capabilities"]["systemPrompt"], false);
+    assert_eq!(qoder_cli["capabilities"]["contextWindow"], true);
+    assert_eq!(qoder_cli["capabilities"]["promptTokens"], false);
 
     assert_eq!(api["report"]["schemaVersion"], 1);
     assert_eq!(api["report"]["sections"].as_array().unwrap().len(), 11);
@@ -952,7 +996,7 @@ fn embedded_assets_and_the_skill() {
         );
     }
     let words = [
-        "sessions", "scan", "report", "api", "update", "skill", "version", "schema",
+        "sessions", "scan", "report", "watch", "api", "update", "skill", "version", "schema",
     ];
     for (index, _) in skill.match_indices("promptscope ") {
         let rest = &skill[index + "promptscope ".len()..];
@@ -1075,4 +1119,118 @@ fn help_and_usage_errors() {
         .is_err(),
         "hint is omitted, not null"
     );
+}
+
+#[test]
+fn watch_once_streams_one_schema_valid_snapshot() {
+    let (_lab, environment) = library();
+
+    let text = watch_once(
+        &environment,
+        &["watch", "--once", "--json", "--since", "7d"],
+    );
+    let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
+    assert_eq!(lines.len(), 1, "one snapshot per line: {text}");
+    let snapshot = object(lines[0]);
+    validate("watch", &snapshot);
+    assert_eq!(snapshot["type"], "snapshot");
+    assert_eq!(snapshot["schemaVersion"], 1);
+    assert_eq!(snapshot["sequence"], 0);
+    assert_eq!(snapshot["initial"], true);
+    assert_eq!(snapshot["activeWindowMs"], 7 * 24 * 60 * 60 * 1000);
+    assert_eq!(snapshot["idleAfterMs"], 15 * 60 * 1000);
+    assert_eq!(snapshot["stallAfterMs"], 5 * 60 * 1000);
+    assert!(!text.contains(SECRET));
+
+    let listed = ids(&snapshot);
+    assert!(listed.contains(&"grok:g1".to_string()), "{listed:?}");
+    assert!(listed.contains(&"pi:p1".to_string()), "{listed:?}");
+    assert!(
+        !listed.contains(&"pi:psub".to_string()),
+        "subagents are not live rows"
+    );
+    assert!(
+        !listed.contains(&"grok:gt".to_string()),
+        "temporary sessions are not live rows"
+    );
+
+    let rows = snapshot["sessions"].as_array().expect("sessions");
+    let grok = rows
+        .iter()
+        .find(|row| row["id"] == "grok:g1")
+        .expect("grok row");
+    assert_eq!(grok["source"], "grok");
+    assert_eq!(grok["updatedAt"], "2026-10-21T00:00:00Z");
+    assert_eq!(grok["idleMs"], 2 * 24 * 60 * 60 * 1000);
+    assert_eq!(grok["state"], "stalled");
+    assert_eq!(grok["lastEntry"]["kind"], "user");
+
+    let pi = rows
+        .iter()
+        .find(|row| row["id"] == "pi:p1")
+        .expect("pi row");
+    assert_eq!(pi["lastEntry"]["kind"], "assistant");
+    // Pi records no update time here, so the scanner falls back to the file
+    // mtime, which the fixture clock clamps to now.
+    assert_eq!(pi["idleMs"], 0);
+    assert_eq!(pi["state"], "working");
+
+    let future = object(
+        watch_once(
+            &environment,
+            &[
+                "watch",
+                "--once",
+                "--json",
+                "--since",
+                "2027-01-01T00:00:00Z",
+            ],
+        )
+        .trim(),
+    );
+    assert_eq!(future["sessions"].as_array().unwrap().len(), 0);
+    assert_eq!(future["activeWindowMs"], 0);
+
+    let block = watch_once(&environment, &["watch", "--once", "--since", "7d"]);
+    assert!(block.starts_with("live sessions "), "{block}");
+    assert!(block.contains("Grok title"), "{block}");
+    assert!(!block.contains('\u{1b}'), "text mode has no ANSI");
+}
+
+#[test]
+fn watch_flags_and_usage() {
+    let (_lab, environment) = library();
+
+    let help = run_ok(&environment, &["watch", "--help"]);
+    assert!(help.starts_with("usage: promptscope watch"));
+    assert!(help.contains("--interval"));
+
+    for args in [
+        vec!["watch", "extra"],
+        vec!["watch", "--interval", "100ms"],
+        vec!["watch", "--interval", "fast"],
+        vec!["watch", "--interval"],
+        vec!["watch", "--since", "someday"],
+        vec!["watch", "--nope"],
+    ] {
+        let (code, _, stderr) = run(&environment, &args);
+        assert_eq!(code, 2, "{args:?}: {stderr}");
+    }
+
+    let options = watch_options(&environment, &["watch", "--interval", "500ms"]);
+    assert_eq!(options.interval, std::time::Duration::from_millis(500));
+    assert!(!options.once);
+    assert!(!options.json);
+    assert_eq!(
+        options.since,
+        environment.now - chrono::Duration::minutes(30)
+    );
+
+    let once = watch_options(
+        &environment,
+        &["watch", "--once", "--json", "--interval", "3m"],
+    );
+    assert!(once.once);
+    assert!(once.json);
+    assert_eq!(once.interval, std::time::Duration::from_secs(180));
 }

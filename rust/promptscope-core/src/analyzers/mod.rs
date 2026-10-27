@@ -6,3 +6,5 @@ pub mod dsh;
 pub mod grok;
 pub mod kiro;
 pub mod pi;
+pub mod qoder_cli;
+pub mod qoder_ide;
