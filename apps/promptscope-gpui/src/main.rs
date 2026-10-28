@@ -17,7 +17,7 @@ mod views;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     Context, Entity, FocusHandle, IntoElement, PromptButton, PromptLevel, Render, ScrollHandle,
@@ -137,6 +137,7 @@ impl Derived {
         sessions: &[Session],
         workspace: Option<&str>,
         hide_noise: bool,
+        since: f64,
         key: String,
     ) {
         let agent_slots: HashMap<&str, usize> = AGENTS
@@ -148,7 +149,7 @@ impl Derived {
         let mut agents = [0_usize; AGENTS.len()];
         let mut cwds: HashMap<&str, usize> = HashMap::new();
         for session in sessions {
-            if hide_noise && session.noise {
+            if (hide_noise && session.noise) || session.updated < since {
                 continue;
             }
             *cwds.entry(session.cwd.as_str()).or_insert(0) += 1;
@@ -209,7 +210,7 @@ impl Derived {
         range: &str,
     ) -> Self {
         let mut derived = Self::default();
-        derived.refresh_library(sessions, workspace, hide_noise, String::new());
+        derived.refresh_library(sessions, workspace, hide_noise, 0.0, String::new());
         derived.refresh_shown(sessions, digests, shown, range);
         derived
     }
@@ -228,6 +229,8 @@ struct PromptscopeWindow {
     source: Option<String>,
     workspace: Option<String>,
     hide_noise: bool,
+    /// The sidebar's time filter: an id from `TIME_RANGES`.
+    time_range: SharedString,
     selected: Option<String>,
     report: String,
     trajectory: Vec<Trail>,
@@ -356,6 +359,7 @@ impl PromptscopeWindow {
             source: saved.source.clone(),
             workspace: saved.workspace.clone(),
             hide_noise: saved.hide_noise,
+            time_range: saved.time_range.clone().into(),
             selected: None,
             report: String::new(),
             trajectory: Vec::new(),
@@ -424,6 +428,7 @@ impl PromptscopeWindow {
         memory.source = self.source.clone();
         memory.query = self.query.clone();
         memory.hide_noise = self.hide_noise;
+        memory.time_range = self.time_range.to_string();
         memory.ws_view = self.ws_view.to_string();
         memory.selected = self.selected.clone();
         memory.settings_open = self.settings_open;
@@ -784,10 +789,11 @@ impl PromptscopeWindow {
     /// Inputs the library-side cache (sidebar, chips, overview counts) follows.
     fn library_key(&self) -> String {
         format!(
-            "{}|{}|{}",
+            "{}|{}|{}|{}",
             self.generation,
             self.hide_noise as u8,
-            self.workspace.as_deref().unwrap_or("")
+            self.workspace.as_deref().unwrap_or(""),
+            self.time_range
         )
     }
 
@@ -796,22 +802,25 @@ impl PromptscopeWindow {
     fn refilter(&mut self) {
         self.query_job = self.query_job.wrapping_add(1);
         let key = format!(
-            "{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}",
             self.query.trim().to_lowercase(),
             self.source.as_deref().unwrap_or(""),
             self.workspace.as_deref().unwrap_or(""),
-            self.hide_noise as u8
+            self.hide_noise as u8,
+            self.time_range
         );
         if key == self.filter_key {
             return;
         }
         self.filter_key = key;
+        let since = since_of(&self.time_range, now_secs());
         self.shown = filter_sessions(
             &self.sessions,
             &self.query,
             self.source.as_deref(),
             self.workspace.as_deref(),
             self.hide_noise,
+            since,
         );
         let library_key = self.library_key();
         if library_key != self.derived.library_key {
@@ -819,6 +828,7 @@ impl PromptscopeWindow {
                 &self.sessions,
                 self.workspace.as_deref(),
                 self.hide_noise,
+                since,
                 library_key,
             );
         }
@@ -994,6 +1004,12 @@ impl PromptscopeWindow {
         }
         self.refilter();
     }
+
+    /// Limits the sidebar, the chips, and the list to recent sessions.
+    fn set_time_range(&mut self, range: SharedString) {
+        self.time_range = range;
+        self.refilter();
+    }
 }
 
 fn apply_library(
@@ -1153,12 +1169,39 @@ impl Render for PromptscopeWindow {
             let picked = !self.replay_open && self.workspace.as_ref() == Some(&row.cwd);
             workspace_list = workspace_list.child(workspace_row(index, row, picked, cx));
         }
+        let time_entity = cx.entity().clone();
+        let time_filter = div()
+            .flex_shrink_0()
+            .w_full()
+            .pb_2()
+            .border_b_1()
+            .border_color(theme().border)
+            .child(section_label("Time"))
+            .child(
+                div().px_3().child(
+                    Select::new(
+                        "time-range",
+                        TIME_RANGES
+                            .iter()
+                            .map(|(id, label, _)| Choice::new(*id, *label)),
+                    )
+                    .selected(self.time_range.clone())
+                    .on_change(move |value, _, cx| {
+                        let value = value.clone();
+                        time_entity.update(cx, |this, cx| {
+                            this.set_time_range(value);
+                            cx.notify();
+                        });
+                    }),
+                ),
+            );
         let sidebar = div()
             .flex()
             .flex_col()
             .size_full()
             .min_h(px(0.))
             .child(pinned)
+            .child(time_filter)
             .child(
                 div()
                     .flex_shrink_0()
@@ -1284,16 +1327,46 @@ fn filter_sessions(
     source: Option<&str>,
     workspace: Option<&str>,
     hide_noise: bool,
+    since: f64,
 ) -> Vec<usize> {
     let needle = query.trim().to_lowercase();
     let mut indexes: Vec<usize> = sessions
         .iter()
         .enumerate()
-        .filter(|(_, session)| keeps_session(session, &needle, source, workspace, hide_noise))
+        .filter(|(_, session)| {
+            keeps_session(session, &needle, source, workspace, hide_noise, since)
+        })
         .map(|(index, _)| index)
         .collect();
     indexes.sort_by(|&left, &right| sessions[right].updated.total_cmp(&sessions[left].updated));
     indexes
+}
+
+/// The time filter's choices: `(id, label, seconds back from now)`. `all` is 0.
+pub(crate) const TIME_RANGES: [(&str, &str, f64); 8] = [
+    ("all", "All time", 0.0),
+    ("1h", "Last hour", 3_600.0),
+    ("6h", "Last 6 hours", 6.0 * 3_600.0),
+    ("24h", "Last 24 hours", 24.0 * 3_600.0),
+    ("3d", "Last 3 days", 3.0 * 86_400.0),
+    ("1w", "Last week", 7.0 * 86_400.0),
+    ("2w", "Last 2 weeks", 14.0 * 86_400.0),
+    ("30d", "Last 30 days", 30.0 * 86_400.0),
+];
+
+/// The oldest `updated` second the range keeps. 0 keeps everything, also for
+/// an id nobody knows.
+pub(crate) fn since_of(range: &str, now: f64) -> f64 {
+    TIME_RANGES
+        .iter()
+        .find(|(id, ..)| *id == range)
+        .map_or(0.0, |(.., secs)| if *secs > 0.0 { now - secs } else { 0.0 })
+}
+
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |elapsed| elapsed.as_secs_f64())
 }
 
 fn keeps_session(
@@ -1302,8 +1375,12 @@ fn keeps_session(
     source: Option<&str>,
     workspace: Option<&str>,
     hide_noise: bool,
+    since: f64,
 ) -> bool {
     if hide_noise && session.noise {
+        return false;
+    }
+    if session.updated < since {
         return false;
     }
     if source.is_some_and(|source| source != session.source) {
@@ -3845,7 +3922,7 @@ mod tax_equivalence {
         vec![
             all.clone(),
             (0..sessions.len()).step_by(3).collect(),
-            super::filter_sessions(sessions, "gpu", None, None, true),
+            super::filter_sessions(sessions, "gpu", None, None, true, 0.0),
             [all, vec![sessions.len(), sessions.len() + 9]].concat(),
             Vec::new(),
         ]
@@ -3919,7 +3996,7 @@ mod tax_equivalence {
             let workspace = workspace.as_deref();
             for hide_noise in [true, false] {
                 let mut derived = Derived::default();
-                derived.refresh_library(&sessions, workspace, hide_noise, String::new());
+                derived.refresh_library(&sessions, workspace, hide_noise, 0.0, String::new());
                 assert_eq!(
                     derived.source_counts,
                     source_counts_of(&sessions, workspace, hide_noise)
@@ -3963,5 +4040,43 @@ mod tax_equivalence {
             "Other",
             "unknown kinds merge into Other"
         );
+    }
+}
+
+#[cfg(test)]
+mod time_filter {
+    use super::{Session, filter_sessions, since_of};
+
+    fn session(id: &str, updated: f64) -> Session {
+        Session {
+            id: id.into(),
+            source: "omp".into(),
+            title: id.into(),
+            cwd: "/work".into(),
+            model: String::new(),
+            agent: String::new(),
+            locator: String::new(),
+            updated,
+            bytes: 0,
+            noise: false,
+            fingerprint: String::new(),
+            search_key: id.into(),
+        }
+    }
+
+    #[test]
+    fn range_keeps_only_sessions_newer_than_the_cutoff() {
+        let now = 1_000_000.0;
+        let sessions = [
+            session("fresh", now - 60.0),
+            session("edge", now - 3_600.0),
+            session("old", now - 3_601.0),
+        ];
+        let kept =
+            |range: &str| filter_sessions(&sessions, "", None, None, true, since_of(range, now));
+        assert_eq!(kept("1h"), vec![0, 1]);
+        assert_eq!(kept("all"), vec![0, 1, 2]);
+        // An id nobody knows must not hide the library.
+        assert_eq!(kept("bogus"), vec![0, 1, 2]);
     }
 }

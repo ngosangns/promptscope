@@ -534,6 +534,63 @@ fn pi_omp_and_devin() {
 }
 
 #[test]
+fn omp_normal_exit_is_a_notice_not_an_error() {
+    use promptscope_core::{LiveSession, LiveState};
+
+    let lab = Lab::new();
+    let clean = "omp/agent/sessions/-proj/clean.jsonl";
+    lab.write_lines(
+        clean,
+        &[
+            json!({"type": "session", "id": "omp-clean", "timestamp": "2026-10-27T17:00:00Z", "cwd": "/Users/me/app"}),
+            json!({"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": "do it"}]}}),
+            json!({"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "done"}]}}),
+            json!({"type": "custom", "customType": "session_exit",
+                   "data": {"reason": "dispose", "kind": "normal", "recordedAt": "2026-10-27T17:00:30Z"}}),
+        ],
+    );
+    let crashed = "omp/agent/sessions/-proj/crashed.jsonl";
+    lab.write_lines(
+        crashed,
+        &[
+            json!({"type": "session", "id": "omp-crashed", "timestamp": "2026-10-27T17:00:00Z", "cwd": "/Users/me/app"}),
+            json!({"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": "do it"}]}}),
+            json!({"type": "custom", "customType": "session_exit",
+                   "data": {"reason": "sigterm", "kind": "signal", "recordedAt": "2026-10-27T17:00:30Z"}}),
+        ],
+    );
+
+    let scan = LibraryScanner::scan(&lab.roots());
+    let find = |id: &str| {
+        scan.sessions
+            .iter()
+            .find(|session| session.session_id == id)
+            .unwrap()
+    };
+
+    let clean_report = SessionAnalyzer::report(find("omp-clean"));
+    let clean_tail = clean_report.trajectory.last().unwrap();
+    assert_eq!(clean_tail.kind, "notice");
+    assert!(!clean_tail.failed);
+    // A finished session is not red in the tray: it ages to idle, never error.
+    let now = clean_tail.at.unwrap();
+    assert_ne!(
+        LiveSession::from_report(&clean_report, now).state,
+        LiveState::Error
+    );
+
+    let crashed_report = SessionAnalyzer::report(find("omp-crashed"));
+    let crashed_tail = crashed_report.trajectory.last().unwrap();
+    assert_eq!(crashed_tail.kind, "error");
+    assert!(crashed_tail.failed);
+    let now = crashed_tail.at.unwrap();
+    assert_eq!(
+        LiveSession::from_report(&crashed_report, now).state,
+        LiveState::Error
+    );
+}
+
+#[test]
 fn dsh_report_and_trajectory() {
     let lab = Lab::new();
     let file = lab.write_lines(

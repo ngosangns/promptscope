@@ -567,17 +567,21 @@ impl PiAccumulator {
                             .and_then(|data| data.get("reason"))
                             .and_then(Value::as_str)
                             .unwrap_or("exit");
+                        // A signal exit is a crash; anything else is a clean
+                        // shutdown. A normal exit is a notice, not an error, so
+                        // the live tray does not flag a finished session red.
+                        let crashed = data
+                            .and_then(|data| data.get("kind"))
+                            .and_then(Value::as_str)
+                            == Some("signal");
                         let index = add_entry(
                             &mut self.trajectory,
                             clock_millis(data.and_then(|data| data.get("recordedAt"))).or(at),
                             turn,
-                            "error",
+                            if crashed { "error" } else { "notice" },
                             format!("session ended · {reason}"),
                         );
-                        self.trajectory[index].failed = data
-                            .and_then(|data| data.get("kind"))
-                            .and_then(Value::as_str)
-                            == Some("signal");
+                        self.trajectory[index].failed = crashed;
                     }
                     Some("goal-completed") => {
                         let used = int(data.and_then(|data| data.get("tokensUsed")))
