@@ -107,6 +107,10 @@ One JSON snapshot per line (NDJSON) until stdin closes; `--once` prints one snap
 
 With `--json`, a failure prints one `{"error":{"code","exit","message"}}` object on stdout. `hint` is optional. `promptscope skill check --json` is the exception: drift still prints the check object and exits 8. Without `--json`, errors are `promptscope: …` on stderr.
 
+## Debugging a failing command
+
+Logging is off by default and never touches stdout. Re-run the failing command with `--debug` (or `PROMPTSCOPE_DEBUG=1`) and read stderr: it shows the scan result, the resolved session path, timings and the reason for an exit code. `--log-level info|debug|trace`, `-v`/`-vv`/`-vvv` and `--log-file PATH` (or `PROMPTSCOPE_LOG_FILE`) work on every command; the file is capped at 5 MiB with one `.1` backup. Records contain paths and counts, not transcript text, and credentials are masked.
+
 ## Verification
 
 `promptscope schema --json` lists every command. `promptscope skill check` exits 0 when the installed files match the binary and 8 when they do not. Tests in the repository use fixture directories and never read this machine's real session logs.

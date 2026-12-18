@@ -918,8 +918,14 @@ fn report_by_id(id: &str, environment: &PromptscopeEnvironment) -> Loaded {
         .into_iter()
         .find(|reference| reference.id == id);
     match reference {
-        Some(reference) => load_report(&reference),
-        None => Loaded::NotFound(id.to_string()),
+        Some(reference) => {
+            crate::log_debug!("report", "resolved id={id} locator={}", reference.locator);
+            load_report(&reference)
+        }
+        None => {
+            crate::log_warn!("report", "session id not in the library scan: {id}");
+            Loaded::NotFound(id.to_string())
+        }
     }
 }
 
@@ -975,10 +981,30 @@ fn report_by_path(source_arg: &str, path_arg: &str) -> Loaded {
 }
 
 fn load_report(reference: &SessionRef) -> Loaded {
+    let started = std::time::Instant::now();
     match log_status(reference) {
-        LogRead::Ready => Loaded::Report(Box::new(SessionAnalyzer::report(reference))),
-        LogRead::Missing => Loaded::MissingFile(reference.locator.clone()),
+        LogRead::Ready => {
+            let report = SessionAnalyzer::report(reference);
+            crate::log_debug!(
+                "report",
+                "analyzed source={} locator={} elapsed_ms={}",
+                reference.source.raw(),
+                reference.locator,
+                started.elapsed().as_millis()
+            );
+            Loaded::Report(Box::new(report))
+        }
+        LogRead::Missing => {
+            crate::log_warn!("report", "session file missing: {}", reference.locator);
+            Loaded::MissingFile(reference.locator.clone())
+        }
         LogRead::Unparsable => {
+            crate::log_warn!(
+                "report",
+                "not a {} session log: {}",
+                reference.source.raw(),
+                reference.locator
+            );
             Loaded::Unparsable(reference.source.raw().into(), reference.locator.clone())
         }
     }

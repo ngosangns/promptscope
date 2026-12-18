@@ -35,7 +35,25 @@ pub struct WatchOptions {
 /// Streams one live snapshot per line until stdin closes, or prints one snapshot
 /// with `--once`. Returns the process exit code.
 pub fn run_watch(options: &WatchOptions, out: &mut impl Write) -> i32 {
-    match Runner::run(options, out) {
+    crate::log_info!(
+        "watch",
+        "start interval_ms={} once={} json={}",
+        options.interval.as_millis(),
+        options.once,
+        options.json
+    );
+    let started = Instant::now();
+    let result = Runner::run(options, out);
+    crate::log_info!(
+        "watch",
+        "stop after_ms={} result={}",
+        started.elapsed().as_millis(),
+        match &result {
+            Ok(()) => "ok".to_string(),
+            Err(error) => error.to_string(),
+        }
+    );
+    match result {
         Ok(()) => 0,
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => 0,
         Err(error) => {
@@ -205,6 +223,7 @@ impl Runner {
         let mut watcher = match watcher {
             Ok(watcher) => watcher,
             Err(error) => {
+                crate::log_warn!("watch", "filesystem watcher unavailable: {error}");
                 self.runtime_notes
                     .insert(format!("live filesystem watch unavailable: {error}"));
                 return;
@@ -220,13 +239,16 @@ impl Runner {
                 continue;
             }
             if let Err(error) = watcher.watch(&root, RecursiveMode::Recursive) {
+                crate::log_warn!("watch", "could not watch {}: {error}", root.display());
                 self.runtime_notes
                     .insert(format!("could not watch {}: {error}", root.display()));
             } else {
+                crate::log_debug!("watch", "watching {}", root.display());
                 watched += 1;
             }
         }
         if watched == 0 {
+            crate::log_warn!("watch", "no session directory could be watched");
             self.runtime_notes
                 .insert("no session directory could be watched; relying on rescans".into());
         }
@@ -234,6 +256,7 @@ impl Runner {
     }
 
     fn rescan(&mut self, now: Instant) {
+        crate::log_debug!("watch", "rescan");
         let scan = LibraryScanner::scan(&self.options.roots);
         self.scan_notes = scan.notes.into_iter().collect();
         let old = std::mem::take(&mut self.index);

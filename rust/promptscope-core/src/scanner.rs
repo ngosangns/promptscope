@@ -57,6 +57,7 @@ pub struct LibraryScanner;
 
 impl LibraryScanner {
     pub fn scan(roots: &LibraryRoots) -> LibraryScan {
+        let started = std::time::Instant::now();
         let mut sessions: Vec<SessionRef> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
         let mut skipped = 0i64;
@@ -156,6 +157,16 @@ impl LibraryScanner {
             sessions.extend(scan_qoder_ide(&db, &qoder_ide, &qoder_seen));
         }
 
+        for note in &notes {
+            crate::log_debug!("scan", "{note}");
+        }
+        crate::log_debug!(
+            "scan",
+            "done sessions={} skipped_empty_cli={skipped} notes={} elapsed_ms={}",
+            sessions.len(),
+            notes.len(),
+            started.elapsed().as_millis()
+        );
         LibraryScan {
             sessions,
             skipped_empty_cli: skipped,
