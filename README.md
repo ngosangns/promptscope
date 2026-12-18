@@ -150,6 +150,28 @@ empty cli skipped 11409
 
 `schema` prints one line per command: the path, `R` (read), `M` (mutates) or `D` (destructive), and a summary. `skill install` and `update` are `M`. `schema --json` prints a JSON Schema (draft 2020-12) for each command's JSON output. The files in `schemas/v1/` are that schema. The CLI embeds the same text. `update --json` is the updater's own object. With `--json`, an error is one `{"error":{"code","exit","message","hint"}}` object on stdout, and the process exit code is `error.exit`: 2 usage, 3 unavailable (missing file or session), 4 unparsable log, 5 failed, 8 skill drift. `skill check` on drift prints the check object, not the error envelope.
 
+## Logging and debugging
+
+Logging is off by default, so a plain run prints exactly what it always did. Turn it on with a flag or an environment variable. Records go to stderr and, with a file, also to that file. `stdout` (text and `--json`) never receives a record, so `promptscope scan --json -vv | jq` stays valid.
+
+| Setting | Effect |
+| --- | --- |
+| `--debug`, `-vv` | level `debug` |
+| `-v`, `--verbose` | level `info` (`-vvv`: `trace`) |
+| `--log-level off\|error\|warn\|info\|debug\|trace` | explicit level |
+| `--log-file PATH` | also append to `PATH` (mode 0600) |
+| `PROMPTSCOPE_LOG=LEVEL` | same as `--log-level` |
+| `PROMPTSCOPE_DEBUG=1` | level `debug` (ignored when `PROMPTSCOPE_LOG` is set) |
+| `PROMPTSCOPE_LOG_FILE=PATH` | same as `--log-file` |
+
+Precedence: `--log-level`, then `--debug`/`-v`, then `PROMPTSCOPE_LOG`, then `PROMPTSCOPE_DEBUG`. The flags may sit before or after the command. A file over 5 MiB moves to `PATH.1` (replacing the previous copy), so the log stays under about 10 MiB. There is no daemon; for `watch`, which the tray runs for a long time, set `PROMPTSCOPE_LOG_FILE` and read it with `tail -f`. Records name paths, counts, sizes and durations, never transcript text, and credential-shaped values (`Authorization`, `token=`, `password`, `api_key`, `sk-…`, `ghp_…`) are masked as `***`.
+
+```
+2025-01-31T09:30:00.123Z DEBUG scan: done sessions=412 skipped_empty_cli=3 notes=2 elapsed_ms=184
+2025-01-31T09:30:00.130Z DEBUG report: resolved id=codex:019a locator=/Users/me/.codex/sessions/….jsonl
+2025-01-31T09:30:00.171Z WARN  exit: code=3 kind=unavailable message=session not found: codex:nope
+```
+
 The path is the session's locator:
 
 | Source | Path |

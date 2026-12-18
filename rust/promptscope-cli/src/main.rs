@@ -1,4 +1,7 @@
-use promptscope_core::{run_watch, Action, PromptscopeDispatch, PromptscopeEnvironment};
+use promptscope_core::{
+    log, log_debug, log_error, log_info, run_watch, Action, LogConfig, PromptscopeDispatch,
+    PromptscopeEnvironment,
+};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -10,7 +13,40 @@ const RELEASE_VERSION: &str = match option_env!("PROMPTSCOPE_RELEASE_VERSION") {
 };
 
 fn main() {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let env = |key: &str| std::env::var(key).ok();
+    let arguments = match LogConfig::resolve(&raw, &env) {
+        Ok((config, rest)) => {
+            log::init(&config);
+            log_debug!(
+                "main",
+                "promptscope {RELEASE_VERSION} level={} (from {}) file={} args={}",
+                config.level.label(),
+                config.source,
+                config
+                    .file
+                    .as_ref()
+                    .map_or("none".to_string(), |p| p.display().to_string()),
+                rest.join(" ")
+            );
+            rest
+        }
+        Err(message) => {
+            let json = raw.iter().any(|arg| arg == "--json");
+            let Action::Exit {
+                code,
+                stdout,
+                stderr,
+            } = PromptscopeDispatch::usage(&message, "run: promptscope --help", json)
+            else {
+                unreachable!("usage is an exit action")
+            };
+            print!("{stdout}");
+            eprint!("{stderr}");
+            std::process::exit(code);
+        }
+    };
+    let started = std::time::Instant::now();
     let environment = PromptscopeEnvironment::live();
     match PromptscopeDispatch::dispatch(&arguments, RELEASE_VERSION, &environment) {
         Action::Exit {
@@ -24,6 +60,12 @@ fn main() {
             if !stderr.is_empty() {
                 eprint!("{stderr}");
             }
+            log_debug!(
+                "main",
+                "exit code={code} stdout_bytes={} elapsed_ms={}",
+                stdout.len(),
+                started.elapsed().as_millis()
+            );
             std::process::exit(code);
         }
         Action::Update(args) => run_update(&args),
@@ -32,6 +74,7 @@ fn main() {
             let mut out = stdout.lock();
             let code = run_watch(&options, &mut out);
             let _ = out.flush();
+            log_debug!("main", "exit code={code}");
             std::process::exit(code);
         }
     }
@@ -43,12 +86,19 @@ fn run_update(args: &[String]) -> ! {
     let executable = current_executable();
     let Some(updater) = updater_locator(&executable) else {
         let searched = searched_path(&executable);
+        log_error!("update", "updater not found at {}", searched.display());
         eprintln!(
             "promptscope update: promptscope-update not found next to this binary (searched {}). Install with task cli:install or a release build.",
             searched.display()
         );
         std::process::exit(1);
     };
+    log_info!(
+        "update",
+        "exec {} update {}",
+        updater.display(),
+        args.join(" ")
+    );
     let status = Command::new(&updater)
         .arg("update")
         .args(args)
@@ -57,8 +107,12 @@ fn run_update(args: &[String]) -> ! {
         .stderr(Stdio::inherit())
         .status();
     match status {
-        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Ok(status) => {
+            log_debug!("update", "updater status={status}");
+            std::process::exit(status.code().unwrap_or(1))
+        }
         Err(error) => {
+            log_error!("update", "spawn failed: {error}");
             eprintln!(
                 "promptscope update: could not run {}: {error}",
                 updater.display()

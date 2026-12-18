@@ -405,6 +405,8 @@ name = "promptscope-cli"
 version = "0.2.0"
 dependencies = [
  "promptscope-core",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -272,6 +272,7 @@ impl PromptscopeDispatch {
             8 => "conflict",
             _ => "failed-generic",
         };
+        crate::log_warn!("exit", "code={code} kind={name} message={message}");
         if json {
             Action::Exit {
                 code,
@@ -553,7 +554,11 @@ usage: promptscope sessions list [--json] [--source S] [--since ISO|7d] [--cwd P
        promptscope skill install [--dest DIR] [--json] [--dry-run]
        promptscope skill check [--dest DIR] [--json]
        promptscope version [--json]
-       promptscope schema [--json] [<command>]"#;
+       promptscope schema [--json] [<command>]
+
+log options, any command (stderr, off by default; stdout is never touched):
+       --debug | -v | -vv | -vvv | --log-level off|error|warn|info|debug|trace | --log-file PATH
+       env: PROMPTSCOPE_LOG=LEVEL, PROMPTSCOPE_DEBUG=1, PROMPTSCOPE_LOG_FILE=PATH"#;
 
 const VERSION_HELP: &str = r#"usage: promptscope version [--json]
 

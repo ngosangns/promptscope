@@ -21,6 +21,8 @@ promptscope-core    models, scanner, analyzers, commands, contract, agent API
 
 Each `analyzers/*.rs` file handles one log format and produces the same result (`SessionReport`): `grok`, `kiro` (IDE and CLI), `pi` (also OMP), `devin`, `dsh`, `claude`, `codex`, `cursor`, `qoder_cli`, `qoder_ide`. `scanner.rs` holds the per-source library scan. Adding an agent means adding an analyzer, a scan function, an `AgentSource` variant, its schemas, and a case in `api`.
 
+`log.rs` is the diagnostic log. It is off by default, writes to stderr and an optional size-capped file, never to stdout, and is configured once in `main.rs` from `--debug`/`-v`/`--log-level`/`--log-file` and `PROMPTSCOPE_LOG`/`PROMPTSCOPE_DEBUG`/`PROMPTSCOPE_LOG_FILE`. The global flags are removed from argv before `dispatch`, so command parsing and the JSON contract do not see them.
+
 ## Scope
 
 In scope: measuring the standing prompt and transcript of Grok, Kiro IDE, Kiro CLI, OMP, Pi, Devin, DSH, Claude Code, Codex, Cursor, Qoder IDE and Qoder CLI on this machine. Never sending a session anywhere.
