@@ -50,6 +50,15 @@ pub(crate) fn page(
 
 // ----------------------------------------------------------------- overview
 
+fn shown_caption(hide_noise: bool, hide_missing: bool) -> &'static str {
+    match (hide_noise, hide_missing) {
+        (true, true) => "Hidden: temporary, subagent, and missing workspaces",
+        (true, false) => "Hidden: temporary & subagent sessions",
+        (false, true) => "Hidden: workspaces that are not on disk",
+        (false, false) => "Includes temporary & subagent sessions",
+    }
+}
+
 pub(crate) fn overview_page(window: &PromptscopeWindow) -> AnyElement {
     let mut body = v_stack().w_full().gap_3();
     let standing_total: i64 = window
@@ -81,11 +90,7 @@ pub(crate) fn overview_page(window: &PromptscopeWindow) -> AnyElement {
                 "kpi-shown",
                 "Sessions shown",
                 ui::grouped(window.shown.len() as i64),
-                if window.hide_noise {
-                    "Hidden: temporary & subagent sessions"
-                } else {
-                    "Includes temporary & subagent sessions"
-                },
+                shown_caption(window.hide_noise, window.hide_missing_workspaces),
                 Some("Change this in Settings → Library.".into()),
             ))
             .child(ui::stat_card(
@@ -788,6 +793,12 @@ fn session_notice(
                 ui::clip(query, 40)
             ),
             true,
+        )
+    } else if window.hide_missing_workspaces {
+        (
+            "No sessions left for this filter. Change the source or workspace, or show temporary, subagent, or missing workspaces in Settings."
+                .to_string(),
+            false,
         )
     } else {
         (

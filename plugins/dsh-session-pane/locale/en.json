@@ -1,0 +1,41 @@
+{
+  "meta": {
+    "title": "Session pane",
+    "description": "Shows the open session in the right pane."
+  },
+  "tab": {
+    "title": "Session"
+  },
+  "guide": {
+    "title": "Session",
+    "description": "Context, tokens, and turns for this session."
+  },
+  "heading": "This session",
+  "emptyTitle": "Untitled session",
+  "sections": {
+    "context": "Context",
+    "tokens": "Tokens",
+    "breakdown": "Prompt composition",
+    "activity": "Activity",
+    "turns": "Turns"
+  },
+  "rows": {
+    "used": "Used",
+    "window": "Window",
+    "input": "Input",
+    "output": "Output",
+    "cacheRead": "Cache read",
+    "cacheWrite": "Cache write",
+    "system": "System",
+    "tools": "Tools",
+    "messages": "Messages",
+    "turns": "Turns",
+    "steps": "Steps",
+    "model": "Model time",
+    "toolTime": "Tool time"
+  },
+  "missing": "Not recorded for this session yet.",
+  "noTurns": "No turns yet.",
+  "turnPrompt": "Prompt",
+  "turnReply": "Reply"
+}

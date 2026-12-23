@@ -1,0 +1,41 @@
+{
+  "meta": {
+    "title": "Khung phiên",
+    "description": "Hiện phiên đang mở ở khung bên phải."
+  },
+  "tab": {
+    "title": "Phiên"
+  },
+  "guide": {
+    "title": "Phiên",
+    "description": "Ngữ cảnh, token và lượt của phiên này."
+  },
+  "heading": "Phiên này",
+  "emptyTitle": "Phiên chưa có tên",
+  "sections": {
+    "context": "Ngữ cảnh",
+    "tokens": "Token",
+    "breakdown": "Thành phần prompt",
+    "activity": "Hoạt động",
+    "turns": "Lượt"
+  },
+  "rows": {
+    "used": "Đã dùng",
+    "window": "Cửa sổ",
+    "input": "Đầu vào",
+    "output": "Đầu ra",
+    "cacheRead": "Đọc bộ nhớ đệm",
+    "cacheWrite": "Ghi bộ nhớ đệm",
+    "system": "Hệ thống",
+    "tools": "Công cụ",
+    "messages": "Tin nhắn",
+    "turns": "Lượt",
+    "steps": "Bước",
+    "model": "Thời gian mô hình",
+    "toolTime": "Thời gian công cụ"
+  },
+  "missing": "Phiên này chưa ghi dữ liệu này.",
+  "noTurns": "Chưa có lượt nào.",
+  "turnPrompt": "Câu hỏi",
+  "turnReply": "Trả lời"
+}
