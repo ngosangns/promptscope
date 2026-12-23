@@ -137,6 +137,7 @@ impl Derived {
         sessions: &[Session],
         workspace: Option<&str>,
         hide_noise: bool,
+        hide_missing: bool,
         since: f64,
         key: String,
     ) {
@@ -145,11 +146,13 @@ impl Derived {
             .enumerate()
             .map(|(at, (id, _))| (*id, at))
             .collect();
+        let gone = hide_missing.then(|| missing_cwds(sessions));
+        let missing = gone.as_ref();
         let mut sources: HashMap<&str, usize> = HashMap::new();
         let mut agents = [0_usize; AGENTS.len()];
         let mut cwds: HashMap<&str, usize> = HashMap::new();
         for session in sessions {
-            if (hide_noise && session.noise) || session.updated < since {
+            if !in_library(session, hide_noise, missing, since) {
                 continue;
             }
             *cwds.entry(session.cwd.as_str()).or_insert(0) += 1;
@@ -207,10 +210,18 @@ impl Derived {
         shown: &[usize],
         workspace: Option<&str>,
         hide_noise: bool,
+        hide_missing: bool,
         range: &str,
     ) -> Self {
         let mut derived = Self::default();
-        derived.refresh_library(sessions, workspace, hide_noise, 0.0, String::new());
+        derived.refresh_library(
+            sessions,
+            workspace,
+            hide_noise,
+            hide_missing,
+            0.0,
+            String::new(),
+        );
         derived.refresh_shown(sessions, digests, shown, range);
         derived
     }
@@ -229,6 +240,8 @@ struct PromptscopeWindow {
     source: Option<String>,
     workspace: Option<String>,
     hide_noise: bool,
+    /// From `AppSettings`. Missing folders leave the sidebar and the list.
+    hide_missing_workspaces: bool,
     /// The sidebar's time filter: an id from `TIME_RANGES`.
     time_range: SharedString,
     selected: Option<String>,
@@ -359,6 +372,7 @@ impl PromptscopeWindow {
             source: saved.source.clone(),
             workspace: saved.workspace.clone(),
             hide_noise: saved.hide_noise,
+            hide_missing_workspaces: live.read(cx).hide_missing_workspaces(),
             time_range: saved.time_range.clone().into(),
             selected: None,
             report: String::new(),
@@ -789,24 +803,49 @@ impl PromptscopeWindow {
     /// Inputs the library-side cache (sidebar, chips, overview counts) follows.
     fn library_key(&self) -> String {
         format!(
-            "{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}",
             self.generation,
             self.hide_noise as u8,
+            self.hide_missing_workspaces as u8,
             self.workspace.as_deref().unwrap_or(""),
             self.time_range
         )
+    }
+
+    /// A workspace or session the library just hid cannot stay selected.
+    fn release_hidden_place(&mut self) {
+        let drop_workspace = self
+            .workspace
+            .as_deref()
+            .is_some_and(|cwd| self.hide_missing_workspaces && workspace_missing(cwd));
+        let drop_selected = self.hide_missing_workspaces
+            && self.selected.as_ref().is_some_and(|id| {
+                self.sessions
+                    .iter()
+                    .any(|session| &session.id == id && workspace_missing(&session.cwd))
+            });
+        if drop_workspace {
+            self.workspace = None;
+        }
+        if drop_selected {
+            self.selected = None;
+            self.report.clear();
+            self.clear_trail();
+        }
     }
 
     /// Rebuilds `shown` and every aggregate derived from it. This is the
     /// immediate path; it also cancels a pending keystroke debounce.
     fn refilter(&mut self) {
         self.query_job = self.query_job.wrapping_add(1);
+        self.release_hidden_place();
         let key = format!(
-            "{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}",
             self.query.trim().to_lowercase(),
             self.source.as_deref().unwrap_or(""),
             self.workspace.as_deref().unwrap_or(""),
             self.hide_noise as u8,
+            self.hide_missing_workspaces as u8,
             self.time_range
         );
         if key == self.filter_key {
@@ -820,6 +859,7 @@ impl PromptscopeWindow {
             self.source.as_deref(),
             self.workspace.as_deref(),
             self.hide_noise,
+            self.hide_missing_workspaces,
             since,
         );
         let library_key = self.library_key();
@@ -828,6 +868,7 @@ impl PromptscopeWindow {
                 &self.sessions,
                 self.workspace.as_deref(),
                 self.hide_noise,
+                self.hide_missing_workspaces,
                 since,
                 library_key,
             );
@@ -1327,14 +1368,19 @@ fn filter_sessions(
     source: Option<&str>,
     workspace: Option<&str>,
     hide_noise: bool,
+    hide_missing: bool,
     since: f64,
 ) -> Vec<usize> {
     let needle = query.trim().to_lowercase();
+    let gone = hide_missing.then(|| missing_cwds(sessions));
+    let missing = gone.as_ref();
     let mut indexes: Vec<usize> = sessions
         .iter()
         .enumerate()
         .filter(|(_, session)| {
-            keeps_session(session, &needle, source, workspace, hide_noise, since)
+            keeps_session(
+                session, &needle, source, workspace, hide_noise, missing, since,
+            )
         })
         .map(|(index, _)| index)
         .collect();
@@ -1369,18 +1415,55 @@ fn now_secs() -> f64 {
         .map_or(0.0, |elapsed| elapsed.as_secs_f64())
 }
 
+/// A non-empty cwd whose folder is not on disk. The empty cwd is the
+/// "(no workspace)" bucket, and it stays listed.
+fn workspace_missing(cwd: &str) -> bool {
+    !cwd.is_empty() && !std::path::Path::new(cwd).exists()
+}
+
+/// One existence check per distinct folder. A search then reads the set.
+fn missing_cwds<'a>(sessions: &'a [Session]) -> HashSet<&'a str> {
+    let mut seen = HashSet::new();
+    let mut missing = HashSet::new();
+    for session in sessions {
+        let cwd = session.cwd.as_str();
+        if !seen.insert(cwd) {
+            continue;
+        }
+        if workspace_missing(cwd) {
+            missing.insert(cwd);
+        }
+    }
+    missing
+}
+
+/// The standing library gate: noise, a missing folder, and the time cutoff.
+/// Search, source, and the open workspace apply after this.
+fn in_library(
+    session: &Session,
+    hide_noise: bool,
+    missing: Option<&HashSet<&str>>,
+    since: f64,
+) -> bool {
+    if hide_noise && session.noise {
+        return false;
+    }
+    if missing.is_some_and(|gone| gone.contains(session.cwd.as_str())) {
+        return false;
+    }
+    session.updated >= since
+}
+
 fn keeps_session(
     session: &Session,
     needle: &str,
     source: Option<&str>,
     workspace: Option<&str>,
     hide_noise: bool,
+    missing: Option<&HashSet<&str>>,
     since: f64,
 ) -> bool {
-    if hide_noise && session.noise {
-        return false;
-    }
-    if session.updated < since {
+    if !in_library(session, hide_noise, missing, since) {
         return false;
     }
     if source.is_some_and(|source| source != session.source) {
@@ -2784,6 +2867,34 @@ fn promptscope_settings(
             cx.notify();
         }),
     ));
+    body = body.child(awareness(
+        "Hide workspace folders that are no longer on disk. Sessions with no folder stay listed.",
+    ));
+    let hide_missing = window.hide_missing_workspaces;
+    let live = window.live.clone();
+    body = body.child(
+        div()
+            .id("missing-workspaces-tip")
+            .tooltip(Tooltip::text(
+                "Hide workspace folders that are no longer on disk. Sessions with no folder stay listed.",
+            ))
+            .child(quiet_button(
+                "missing-workspaces",
+                if hide_missing { "eye" } else { "eye-off" },
+                if hide_missing {
+                    "Show missing workspaces"
+                } else {
+                    "Hide missing workspaces"
+                },
+                cx.listener(move |this, _, _, cx| {
+                    this.hide_missing_workspaces = !this.hide_missing_workspaces;
+                    let on = this.hide_missing_workspaces;
+                    live.update(cx, |live, cx| live.set_hide_missing_workspaces(on, cx));
+                    this.refilter();
+                    cx.notify();
+                }),
+            )),
+    );
     body = body.child(section_label("Window"));
     body = body.child(awareness(
         "With close to tray on, the red button and Cmd+W put the window away and the menu bar keeps watching sessions. Cmd+Q still quits.",
@@ -3922,7 +4033,7 @@ mod tax_equivalence {
         vec![
             all.clone(),
             (0..sessions.len()).step_by(3).collect(),
-            super::filter_sessions(sessions, "gpu", None, None, true, 0.0),
+            super::filter_sessions(sessions, "gpu", None, None, true, false, 0.0),
             [all, vec![sessions.len(), sessions.len() + 9]].concat(),
             Vec::new(),
         ]
@@ -3996,7 +4107,14 @@ mod tax_equivalence {
             let workspace = workspace.as_deref();
             for hide_noise in [true, false] {
                 let mut derived = Derived::default();
-                derived.refresh_library(&sessions, workspace, hide_noise, 0.0, String::new());
+                derived.refresh_library(
+                    &sessions,
+                    workspace,
+                    hide_noise,
+                    false,
+                    0.0,
+                    String::new(),
+                );
                 assert_eq!(
                     derived.source_counts,
                     source_counts_of(&sessions, workspace, hide_noise)
@@ -4072,11 +4190,83 @@ mod time_filter {
             session("edge", now - 3_600.0),
             session("old", now - 3_601.0),
         ];
-        let kept =
-            |range: &str| filter_sessions(&sessions, "", None, None, true, since_of(range, now));
+        let kept = |range: &str| {
+            filter_sessions(&sessions, "", None, None, true, false, since_of(range, now))
+        };
         assert_eq!(kept("1h"), vec![0, 1]);
         assert_eq!(kept("all"), vec![0, 1, 2]);
         // An id nobody knows must not hide the library.
         assert_eq!(kept("bogus"), vec![0, 1, 2]);
+    }
+}
+
+#[cfg(test)]
+mod missing_workspaces {
+    use std::collections::HashSet;
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::{Derived, Session, filter_sessions};
+
+    fn session(id: &str, cwd: &str, updated: f64) -> Session {
+        Session {
+            id: id.into(),
+            source: "omp".into(),
+            title: id.into(),
+            cwd: cwd.into(),
+            model: String::new(),
+            agent: String::new(),
+            locator: String::new(),
+            updated,
+            bytes: 0,
+            noise: false,
+            fingerprint: String::new(),
+            search_key: String::new(),
+        }
+    }
+
+    fn scratch() -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("promptscope-missing-ws-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn hiding_missing_workspaces_drops_only_folders_gone_from_disk() {
+        let root = scratch();
+        let live = root.join("live");
+        fs::create_dir_all(&live).unwrap();
+        let gone = root.join("gone");
+        assert!(!gone.exists());
+        let live_cwd = live.to_string_lossy().into_owned();
+        let gone_cwd = gone.to_string_lossy().into_owned();
+        let sessions = [
+            session("live", &live_cwd, 30.0),
+            session("gone", &gone_cwd, 20.0),
+            session("none", "", 10.0),
+        ];
+
+        let shown = |hide: bool| filter_sessions(&sessions, "", None, None, false, hide, 0.0);
+        assert_eq!(shown(false), vec![0, 1, 2]);
+        assert_eq!(shown(true), vec![0, 2]);
+        assert_eq!(
+            filter_sessions(&sessions, "", None, Some(&gone_cwd), false, false, 0.0),
+            vec![1]
+        );
+        assert!(filter_sessions(&sessions, "", None, Some(&gone_cwd), false, true, 0.0).is_empty());
+
+        let mut derived = Derived::default();
+        derived.refresh_library(&sessions, None, false, true, 0.0, String::new());
+        let cwds: HashSet<&str> = derived
+            .workspaces
+            .iter()
+            .map(|row| row.cwd.as_str())
+            .collect();
+        assert_eq!(cwds, HashSet::from([live_cwd.as_str(), ""]));
+        assert_eq!(derived.source_counts.get("omp").copied(), Some(2));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

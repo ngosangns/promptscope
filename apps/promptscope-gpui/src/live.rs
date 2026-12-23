@@ -637,6 +637,18 @@ impl LiveCenter {
         cx.notify();
     }
 
+    pub fn hide_missing_workspaces(&self) -> bool {
+        self.settings.hide_missing_workspaces
+    }
+
+    pub fn set_hide_missing_workspaces(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.hide_missing_workspaces = on;
+        if let Err(error) = self.settings.save(&self.settings_path) {
+            eprintln!("promptscope: could not save settings: {error}");
+        }
+        cx.notify();
+    }
+
     pub fn memory(&self) -> Rc<RefCell<WindowMemory>> {
         self.memory.clone()
     }

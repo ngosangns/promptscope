@@ -17,12 +17,16 @@ pub struct AppSettings {
     /// Closing the window hides it to the tray instead of quitting.
     #[serde(default = "yes")]
     pub close_to_tray: bool,
+    /// Drop workspace folders that are no longer on disk from the library.
+    #[serde(default)]
+    pub hide_missing_workspaces: bool,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             close_to_tray: true,
+            hide_missing_workspaces: false,
         }
     }
 }
@@ -70,6 +74,7 @@ mod tests {
         let path = temp("missing");
         assert_eq!(AppSettings::load(&path), AppSettings::default());
         assert!(AppSettings::default().close_to_tray);
+        assert!(!AppSettings::default().hide_missing_workspaces);
     }
 
     #[test]
@@ -77,11 +82,22 @@ mod tests {
         let path = temp("round-trip");
         let settings = AppSettings {
             close_to_tray: false,
+            hide_missing_workspaces: true,
         };
         settings.save(&path).unwrap();
         assert_eq!(AppSettings::load(&path), settings);
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"closeToTray\": false"));
+        assert!(text.contains("\"hideMissingWorkspaces\": true"));
+    }
+
+    #[test]
+    fn an_older_file_keeps_missing_workspaces_visible() {
+        let path = temp("older");
+        fs::write(&path, "{ \"closeToTray\": false }\n").unwrap();
+        let settings = AppSettings::load(&path);
+        assert!(!settings.close_to_tray);
+        assert!(!settings.hide_missing_workspaces);
     }
 
     #[test]

@@ -91,6 +91,9 @@ fn big_workspaces(window: &PromptscopeWindow) -> Vec<String> {
         if window.hide_noise && session.noise {
             continue;
         }
+        if window.hide_missing_workspaces && crate::workspace_missing(&session.cwd) {
+            continue;
+        }
         *counts.entry(session.cwd.as_str()).or_insert(0) += 1;
     }
     let mut rows: Vec<(&str, usize)> = counts.into_iter().collect();
@@ -183,7 +186,10 @@ pub(crate) fn start(
                     this.sessions
                         .iter()
                         .filter(|session| {
-                            &session.cwd == cwd && !(this.hide_noise && session.noise)
+                            &session.cwd == cwd
+                                && !(this.hide_noise && session.noise)
+                                && !(this.hide_missing_workspaces
+                                    && crate::workspace_missing(&session.cwd))
                         })
                         .count()
                 })
