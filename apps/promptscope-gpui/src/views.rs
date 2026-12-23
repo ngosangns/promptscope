@@ -6,14 +6,14 @@ use std::collections::HashMap;
 
 use ely_gpui_component::buttons::{ButtonVariant, IconButton};
 use ely_gpui_component::forms::Input;
-use ely_gpui_component::layout::{ScrollArea, SplitPane, v_stack};
+use ely_gpui_component::layout::{ScrollArea, v_stack};
 use ely_gpui_component::navigation::{Breadcrumb, Crumb};
 use ely_gpui_component::primitives::{FocusRing, IconName};
 use ely_gpui_component::theme::ControlSize;
 use gpui::{
-    AnyElement, Axis, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::*, px, uniform_list,
+    AnyElement, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Role, SharedString, StatefulInteractiveElement,
+    Styled, div, prelude::*, px, uniform_list,
 };
 use ns_ui::{awareness, icon, icon_tinted, quiet_button, skeleton_list, theme, working_row};
 
@@ -263,12 +263,12 @@ pub(crate) fn workspace_page(
         .flex_1()
         .min_h(px(0.))
         .min_w(px(0.))
-        .child(
-            SplitPane::new("workspace-detail-split", Axis::Horizontal, px(320.))
-                .sizes(&[0.42, 0.58])
-                .pane(overview)
-                .pane(sessions),
-        )
+        .child(ns_ui::fitted_split(
+            "workspace-detail-split",
+            320.,
+            &[0.42, 0.58],
+            vec![overview.into_any_element(), sessions.into_any_element()],
+        ))
         .into_any_element()
 }
 
@@ -374,12 +374,12 @@ pub(crate) fn session_page(
             .size_full()
             .min_w(px(0.))
             .min_h(px(0.))
-            .child(
-                SplitPane::new("workspace-session-split", Axis::Horizontal, px(280.))
-                    .sizes(&[0.3, 0.7])
-                    .pane(list)
-                    .pane(detail),
-            )
+            .child(ns_ui::fitted_split(
+                "workspace-session-split",
+                ns_ui::MIN_PANE,
+                &[0.3, 0.7],
+                vec![list.into_any_element(), detail.into_any_element()],
+            ))
             .into_any_element()
     };
     v_stack()

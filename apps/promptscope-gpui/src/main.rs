@@ -263,7 +263,6 @@ struct PromptscopeWindow {
     overview_scroll: ScrollHandle,
     session_list_scroll: UniformListScrollHandle,
     session_detail_scroll: ScrollHandle,
-    tab_scroll: ScrollHandle,
     sidebar_scroll: ScrollHandle,
     /// The workspace row the sidebar last scrolled to.
     sidebar_at: Option<String>,
@@ -384,7 +383,6 @@ impl PromptscopeWindow {
             overview_scroll: ScrollHandle::new(),
             session_list_scroll: UniformListScrollHandle::new(),
             session_detail_scroll: ScrollHandle::new(),
-            tab_scroll: ScrollHandle::new(),
             sidebar_scroll: ScrollHandle::new(),
             sidebar_at: None,
             list_focus: cx.focus_handle(),
@@ -1218,7 +1216,7 @@ impl Render for PromptscopeWindow {
                     .child(workspace_list),
             );
 
-        self.narrow = ns_ui::body_width() < 640.;
+        self.narrow = ns_ui::body_width() < NARROW_BELOW;
         let title = editor_title(self);
         let on_session = !self.replay_open && self.selected.is_some();
         let mut body = div()
@@ -2042,7 +2040,13 @@ fn timeline_tab(
             took(cut)
         ));
     }
-    let mut hint = h_stack().gap_2().child(awareness(note));
+    let mut hint = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(div().flex_1().min_w(px(220.)).child(awareness(note)));
     if window.trail_range.is_some() {
         let entity = cx.entity().clone();
         hint = hint.child(quiet_button(
@@ -2287,6 +2291,10 @@ const PROMPT_TABS: [(&str, &str); 5] = [
     ("tools", "Tool cost"),
     ("notes", "Notes"),
 ];
+
+/// Pane width under which list and detail take turns: the workspace page's two
+/// 320 panes and the divider between them.
+const NARROW_BELOW: f32 = 648.;
 
 /// Whether the page is too narrow for every fixed column beside a name.
 fn tight() -> bool {
@@ -3064,6 +3072,7 @@ const DEV_COMMANDS: &[&str] = &[
     "trail",
     "perf",
     "live",
+    "settings",
     "popover",
     "panel-shot",
     "tray",
@@ -3311,6 +3320,12 @@ fn dev_commands() -> Vec<ns_ui::DevCommand> {
             "Read the watcher status and the live sessions the tray would show.",
             false,
         ),
+        ns_ui::DevCommand::new("settings", "Open or close the settings column.", true).arg(
+            "open",
+            "boolean",
+            false,
+            "Default true.",
+        ),
         ns_ui::DevCommand::new("popover", "Open or close the tray popover.", true).arg(
             "open",
             "boolean",
@@ -3478,6 +3493,14 @@ impl ns_ui::DevControl for PromptscopeWindow {
                     "group": self.replay_group,
                     "selected": self.replay_selected,
                 }))
+            }
+            "settings" => {
+                self.settings_open = args
+                    .get("open")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                cx.notify();
+                Ok(serde_json::json!({ "open": self.settings_open }))
             }
             "overview" => {
                 self.leave_replay(cx);
