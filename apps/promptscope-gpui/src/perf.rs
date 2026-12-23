@@ -91,7 +91,10 @@ fn big_workspaces(window: &PromptscopeWindow) -> Vec<String> {
         if window.hide_noise && session.noise {
             continue;
         }
-        if window.hide_missing_workspaces && crate::workspace_missing(&session.cwd) {
+        if window
+            .hidden_cwds()
+            .is_some_and(|gone| gone.contains(&session.cwd))
+        {
             continue;
         }
         *counts.entry(session.cwd.as_str()).or_insert(0) += 1;
@@ -188,8 +191,9 @@ pub(crate) fn start(
                         .filter(|session| {
                             &session.cwd == cwd
                                 && !(this.hide_noise && session.noise)
-                                && !(this.hide_missing_workspaces
-                                    && crate::workspace_missing(&session.cwd))
+                                && !this
+                                    .hidden_cwds()
+                                    .is_some_and(|gone| gone.contains(&session.cwd))
                         })
                         .count()
                 })

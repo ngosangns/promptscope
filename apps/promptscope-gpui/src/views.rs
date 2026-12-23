@@ -794,6 +794,12 @@ fn session_notice(
             ),
             true,
         )
+    } else if window.hide_missing_workspaces {
+        (
+            "No sessions left for this filter. Change the source or workspace, or show temporary, subagent, or missing workspaces in Settings."
+                .to_string(),
+            false,
+        )
     } else {
         (
             "No sessions left for this filter. Change the source or workspace, or show temporary and subagent sessions in Settings."

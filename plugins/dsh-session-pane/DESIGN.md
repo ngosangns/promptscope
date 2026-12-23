@@ -79,7 +79,7 @@ The first install failed the Web boot audit: `@local/dsh-session-pane: failed`. 
 
 A third rule: the desktop app runs no bundle watcher. An edit to `client.js` does not reach an open page until the row is re-added. `remove_bundle` then `install_bundle` does that, and the page picks the plugin up without a restart.
 
-`simulate.mjs` runs the bundle against stub services and stub React. It catches a missing global, a bad registration, and a render error before an install.
+`simulate.mjs` runs the bundle against stub services and stub React. It catches a missing global, a bad registration, and a render error before an install. `client.test.mjs` asserts what the shipped bundle renders, and `view.test.mjs` covers the pure function.
 
 ## Open questions and risks
 

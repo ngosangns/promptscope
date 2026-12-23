@@ -137,7 +137,7 @@ impl Derived {
         sessions: &[Session],
         workspace: Option<&str>,
         hide_noise: bool,
-        hide_missing: bool,
+        missing: Option<&HashSet<String>>,
         since: f64,
         key: String,
     ) {
@@ -146,8 +146,6 @@ impl Derived {
             .enumerate()
             .map(|(at, (id, _))| (*id, at))
             .collect();
-        let gone = hide_missing.then(|| missing_cwds(sessions));
-        let missing = gone.as_ref();
         let mut sources: HashMap<&str, usize> = HashMap::new();
         let mut agents = [0_usize; AGENTS.len()];
         let mut cwds: HashMap<&str, usize> = HashMap::new();
@@ -210,18 +208,11 @@ impl Derived {
         shown: &[usize],
         workspace: Option<&str>,
         hide_noise: bool,
-        hide_missing: bool,
+        missing: Option<&HashSet<String>>,
         range: &str,
     ) -> Self {
         let mut derived = Self::default();
-        derived.refresh_library(
-            sessions,
-            workspace,
-            hide_noise,
-            hide_missing,
-            0.0,
-            String::new(),
-        );
+        derived.refresh_library(sessions, workspace, hide_noise, missing, 0.0, String::new());
         derived.refresh_shown(sessions, digests, shown, range);
         derived
     }
@@ -242,6 +233,9 @@ struct PromptscopeWindow {
     hide_noise: bool,
     /// From `AppSettings`. Missing folders leave the sidebar and the list.
     hide_missing_workspaces: bool,
+    /// Recorded folders that were gone at the last scan. Probed off the UI
+    /// thread, so filtering never touches the disk.
+    missing: HashSet<String>,
     /// The sidebar's time filter: an id from `TIME_RANGES`.
     time_range: SharedString,
     selected: Option<String>,
@@ -372,6 +366,7 @@ impl PromptscopeWindow {
             workspace: saved.workspace.clone(),
             hide_noise: saved.hide_noise,
             hide_missing_workspaces: live.read(cx).hide_missing_workspaces(),
+            missing: HashSet::new(),
             time_range: saved.time_range.clone().into(),
             selected: None,
             report: String::new(),
@@ -750,13 +745,15 @@ impl PromptscopeWindow {
                 .background_spawn(async move {
                     let library = scan::scan(&home);
                     let digests = scan::load_digests(&home);
-                    (library, digests)
+                    let missing = missing_cwds(&library.sessions);
+                    (library, digests, missing)
                 })
                 .await;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
+                this.missing = loaded.2;
                 apply_library(this, loaded.0, loaded.1, cx);
                 let found = this.sessions.len();
                 if found == 0 {
@@ -810,18 +807,27 @@ impl PromptscopeWindow {
         )
     }
 
-    /// A workspace or session the library just hid cannot stay selected.
+    /// The folders the library hides right now, when the setting is on.
+    fn hidden_cwds(&self) -> Option<&HashSet<String>> {
+        self.hide_missing_workspaces.then_some(&self.missing)
+    }
+
+    /// The open workspace and session cannot stay on a folder the library has
+    /// just hidden. A session the user opens afterwards, from the tray for
+    /// one, stays open the way a hidden temporary session does.
     fn release_hidden_place(&mut self) {
+        let Some(gone) = self.hidden_cwds() else {
+            return;
+        };
         let drop_workspace = self
             .workspace
             .as_deref()
-            .is_some_and(|cwd| self.hide_missing_workspaces && workspace_missing(cwd));
-        let drop_selected = self.hide_missing_workspaces
-            && self.selected.as_ref().is_some_and(|id| {
-                self.sessions
-                    .iter()
-                    .any(|session| &session.id == id && workspace_missing(&session.cwd))
-            });
+            .is_some_and(|cwd| gone.contains(cwd));
+        let drop_selected = self.selected.as_ref().is_some_and(|id| {
+            self.sessions
+                .iter()
+                .any(|session| &session.id == id && gone.contains(&session.cwd))
+        });
         if drop_workspace {
             self.workspace = None;
         }
@@ -836,7 +842,6 @@ impl PromptscopeWindow {
     /// immediate path; it also cancels a pending keystroke debounce.
     fn refilter(&mut self) {
         self.query_job = self.query_job.wrapping_add(1);
-        self.release_hidden_place();
         let key = format!(
             "{}|{}|{}|{}|{}|{}",
             self.query.trim().to_lowercase(),
@@ -857,7 +862,7 @@ impl PromptscopeWindow {
             self.source.as_deref(),
             self.workspace.as_deref(),
             self.hide_noise,
-            self.hide_missing_workspaces,
+            self.hide_missing_workspaces.then_some(&self.missing),
             since,
         );
         let library_key = self.library_key();
@@ -866,7 +871,7 @@ impl PromptscopeWindow {
                 &self.sessions,
                 self.workspace.as_deref(),
                 self.hide_noise,
-                self.hide_missing_workspaces,
+                self.hide_missing_workspaces.then_some(&self.missing),
                 since,
                 library_key,
             );
@@ -1101,6 +1106,11 @@ fn apply_library(
     // A fresh library invalidates every cached aggregate, the shown list
     // included: the digests behind the tax tables may have changed too.
     window.derived = Derived::default();
+    // A session to resume names its own place; otherwise a restored workspace
+    // that is now hidden is dropped.
+    if resume.is_none() {
+        window.release_hidden_place();
+    }
     window.refilter();
     if let Some(id) = resume {
         window.open(id, cx);
@@ -1366,12 +1376,10 @@ fn filter_sessions(
     source: Option<&str>,
     workspace: Option<&str>,
     hide_noise: bool,
-    hide_missing: bool,
+    missing: Option<&HashSet<String>>,
     since: f64,
 ) -> Vec<usize> {
     let needle = query.trim().to_lowercase();
-    let gone = hide_missing.then(|| missing_cwds(sessions));
-    let missing = gone.as_ref();
     let mut indexes: Vec<usize> = sessions
         .iter()
         .enumerate()
@@ -1413,23 +1421,27 @@ fn now_secs() -> f64 {
         .map_or(0.0, |elapsed| elapsed.as_secs_f64())
 }
 
-/// A non-empty cwd whose folder is not on disk. The empty cwd is the
-/// "(no workspace)" bucket, and it stays listed.
+/// Whether a recorded folder is certainly gone. The empty cwd is the
+/// "(no workspace)" bucket, a relative path names no folder we can check, and
+/// an error such as a denied permission is not proof of absence.
 fn workspace_missing(cwd: &str) -> bool {
-    !cwd.is_empty() && !std::path::Path::new(cwd).exists()
+    let path = std::path::Path::new(cwd);
+    path.is_absolute() && matches!(path.try_exists(), Ok(false))
 }
 
-/// One existence check per distinct folder. A search then reads the set.
-fn missing_cwds<'a>(sessions: &'a [Session]) -> HashSet<&'a str> {
+/// The folders sessions recorded that are gone from disk, one existence check
+/// per folder. A Cursor cwd is guessed from an encoded folder name (`a-b` reads
+/// back as `a/b`), so it is never evidence that a folder is gone.
+fn missing_cwds(sessions: &[Session]) -> HashSet<String> {
     let mut seen = HashSet::new();
     let mut missing = HashSet::new();
     for session in sessions {
         let cwd = session.cwd.as_str();
-        if !seen.insert(cwd) {
+        if session.source == "cursor" || !seen.insert(cwd) {
             continue;
         }
         if workspace_missing(cwd) {
-            missing.insert(cwd);
+            missing.insert(cwd.to_string());
         }
     }
     missing
@@ -1440,13 +1452,13 @@ fn missing_cwds<'a>(sessions: &'a [Session]) -> HashSet<&'a str> {
 fn in_library(
     session: &Session,
     hide_noise: bool,
-    missing: Option<&HashSet<&str>>,
+    missing: Option<&HashSet<String>>,
     since: f64,
 ) -> bool {
     if hide_noise && session.noise {
         return false;
     }
-    if missing.is_some_and(|gone| gone.contains(session.cwd.as_str())) {
+    if missing.is_some_and(|gone| gone.contains(&session.cwd)) {
         return false;
     }
     session.updated >= since
@@ -1458,7 +1470,7 @@ fn keeps_session(
     source: Option<&str>,
     workspace: Option<&str>,
     hide_noise: bool,
-    missing: Option<&HashSet<&str>>,
+    missing: Option<&HashSet<String>>,
     since: f64,
 ) -> bool {
     if !in_library(session, hide_noise, missing, since) {
@@ -2898,6 +2910,7 @@ fn promptscope_settings(
                     this.hide_missing_workspaces = !this.hide_missing_workspaces;
                     let on = this.hide_missing_workspaces;
                     live.update(cx, |live, cx| live.set_hide_missing_workspaces(on, cx));
+                    this.release_hidden_place();
                     this.refilter();
                     cx.notify();
                 }),
@@ -4056,7 +4069,7 @@ mod tax_equivalence {
         vec![
             all.clone(),
             (0..sessions.len()).step_by(3).collect(),
-            super::filter_sessions(sessions, "gpu", None, None, true, false, 0.0),
+            super::filter_sessions(sessions, "gpu", None, None, true, None, 0.0),
             [all, vec![sessions.len(), sessions.len() + 9]].concat(),
             Vec::new(),
         ]
@@ -4130,14 +4143,7 @@ mod tax_equivalence {
             let workspace = workspace.as_deref();
             for hide_noise in [true, false] {
                 let mut derived = Derived::default();
-                derived.refresh_library(
-                    &sessions,
-                    workspace,
-                    hide_noise,
-                    false,
-                    0.0,
-                    String::new(),
-                );
+                derived.refresh_library(&sessions, workspace, hide_noise, None, 0.0, String::new());
                 assert_eq!(
                     derived.source_counts,
                     source_counts_of(&sessions, workspace, hide_noise)
@@ -4214,7 +4220,7 @@ mod time_filter {
             session("old", now - 3_601.0),
         ];
         let kept = |range: &str| {
-            filter_sessions(&sessions, "", None, None, true, false, since_of(range, now))
+            filter_sessions(&sessions, "", None, None, true, None, since_of(range, now))
         };
         assert_eq!(kept("1h"), vec![0, 1]);
         assert_eq!(kept("all"), vec![0, 1, 2]);
@@ -4229,12 +4235,12 @@ mod missing_workspaces {
     use std::fs;
     use std::path::PathBuf;
 
-    use super::{Derived, Session, filter_sessions};
+    use super::{Derived, Session, filter_sessions, missing_cwds};
 
-    fn session(id: &str, cwd: &str, updated: f64) -> Session {
+    fn session(id: &str, source: &str, cwd: &str, updated: f64) -> Session {
         Session {
             id: id.into(),
-            source: "omp".into(),
+            source: source.into(),
             title: id.into(),
             cwd: cwd.into(),
             model: String::new(),
@@ -4248,9 +4254,9 @@ mod missing_workspaces {
         }
     }
 
-    fn scratch() -> PathBuf {
+    fn scratch(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("promptscope-missing-ws-{}", std::process::id()));
+            std::env::temp_dir().join(format!("promptscope-ws-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -4258,30 +4264,43 @@ mod missing_workspaces {
 
     #[test]
     fn hiding_missing_workspaces_drops_only_folders_gone_from_disk() {
-        let root = scratch();
+        let root = scratch("hide");
         let live = root.join("live");
         fs::create_dir_all(&live).unwrap();
-        let gone = root.join("gone");
-        assert!(!gone.exists());
         let live_cwd = live.to_string_lossy().into_owned();
-        let gone_cwd = gone.to_string_lossy().into_owned();
+        let gone_cwd = root.join("gone").to_string_lossy().into_owned();
         let sessions = [
-            session("live", &live_cwd, 30.0),
-            session("gone", &gone_cwd, 20.0),
-            session("none", "", 10.0),
+            session("live", "omp", &live_cwd, 30.0),
+            session("gone", "omp", &gone_cwd, 20.0),
+            session("none", "omp", "", 10.0),
         ];
+        let missing = missing_cwds(&sessions);
+        assert_eq!(missing, HashSet::from([gone_cwd.clone()]));
 
-        let shown = |hide: bool| filter_sessions(&sessions, "", None, None, false, hide, 0.0);
-        assert_eq!(shown(false), vec![0, 1, 2]);
-        assert_eq!(shown(true), vec![0, 2]);
+        let shown = |gone: Option<&HashSet<String>>| {
+            filter_sessions(&sessions, "", None, None, false, gone, 0.0)
+        };
+        assert_eq!(shown(None), vec![0, 1, 2]);
+        assert_eq!(shown(Some(&missing)), vec![0, 2]);
         assert_eq!(
-            filter_sessions(&sessions, "", None, Some(&gone_cwd), false, false, 0.0),
+            filter_sessions(&sessions, "", None, Some(&gone_cwd), false, None, 0.0),
             vec![1]
         );
-        assert!(filter_sessions(&sessions, "", None, Some(&gone_cwd), false, true, 0.0).is_empty());
+        assert!(
+            filter_sessions(
+                &sessions,
+                "",
+                None,
+                Some(&gone_cwd),
+                false,
+                Some(&missing),
+                0.0
+            )
+            .is_empty()
+        );
 
         let mut derived = Derived::default();
-        derived.refresh_library(&sessions, None, false, true, 0.0, String::new());
+        derived.refresh_library(&sessions, None, false, Some(&missing), 0.0, String::new());
         let cwds: HashSet<&str> = derived
             .workspaces
             .iter()
@@ -4289,6 +4308,27 @@ mod missing_workspaces {
             .collect();
         assert_eq!(cwds, HashSet::from([live_cwd.as_str(), ""]));
         assert_eq!(derived.source_counts.get("omp").copied(), Some(2));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_guessed_or_relative_path_is_never_called_missing() {
+        let root = scratch("guess");
+        // What the Cursor scanner reads back for a real folder named `my-app`.
+        let guessed = root.join("my/app").to_string_lossy().into_owned();
+        let sessions = [
+            session("cursor", "cursor", &guessed, 2.0),
+            session("relative", "omp", "not/absolute", 1.0),
+        ];
+        assert!(missing_cwds(&sessions).is_empty());
+
+        // Another agent that recorded the same path is real evidence.
+        let both = [
+            session("cursor", "cursor", &guessed, 2.0),
+            session("claude", "claude", &guessed, 1.0),
+        ];
+        assert_eq!(missing_cwds(&both), HashSet::from([guessed.clone()]));
 
         let _ = fs::remove_dir_all(&root);
     }

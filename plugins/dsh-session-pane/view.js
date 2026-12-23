@@ -11,10 +11,10 @@ export function duration(ms) {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return null
   if (ms < 1000) return `${Math.round(ms)} ms`
   const seconds = ms / 1000
-  if (seconds < 60) return `${seconds.toFixed(1)} s`
-  const minutes = Math.floor(seconds / 60)
-  const rest = Math.round(seconds % 60)
-  return `${minutes} min ${rest} s`
+  // Round before splitting, so neither form can print 60 seconds.
+  if (seconds < 59.95) return `${seconds.toFixed(1)} s`
+  const whole = Math.round(seconds)
+  return `${Math.floor(whole / 60)} min ${whole % 60} s`
 }
 
 /**

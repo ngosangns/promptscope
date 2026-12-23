@@ -410,8 +410,8 @@ fn read_cache(cache: &Derived) -> u64 {
 fn perf_bench_85k() {
     let (sessions, map) = synthetic_library(SESSIONS);
     let digests = Digests::new(map, &sessions);
-    let shown = filter_sessions(&sessions, "", None, None, true, false, 0.0);
-    let shown_gpu = filter_sessions(&sessions, "gpu", None, None, true, false, 0.0);
+    let shown = filter_sessions(&sessions, "", None, None, true, None, 0.0);
+    let shown_gpu = filter_sessions(&sessions, "gpu", None, None, true, None, 0.0);
     eprintln!(
         "bench setup: {} sessions, {} digests, {} workspaces, {} shown, {} match gpu",
         sessions.len(),
@@ -422,11 +422,11 @@ fn perf_bench_85k() {
     );
 
     let refilter_empty = bench("refilter_empty", || {
-        filter_sessions(&sessions, "", None, None, true, false, 0.0)
+        filter_sessions(&sessions, "", None, None, true, None, 0.0)
     });
     // A keystroke's filter pass: pre-lowercased session keys, newest first.
     let refilter_gpu = bench("refilter_gpu", || {
-        filter_sessions(&sessions, "gpu", None, None, true, false, 0.0)
+        filter_sessions(&sessions, "gpu", None, None, true, None, 0.0)
     });
     bench("search_needle_gpu", || {
         sessions
@@ -446,9 +446,9 @@ fn perf_bench_85k() {
     });
 
     // A filter change or library load fills the whole cache once.
-    let cache = Derived::compute(&sessions, &digests, &shown, None, true, false, "24h");
+    let cache = Derived::compute(&sessions, &digests, &shown, None, true, None, "24h");
     let refresh = bench("refresh_cache", || {
-        Derived::compute(&sessions, &digests, &shown, None, true, false, "24h")
+        Derived::compute(&sessions, &digests, &shown, None, true, None, "24h")
     });
     // A repaint only reads what the views need.
     let per_frame_cached = bench("per_frame_cached", || read_cache(&cache));
