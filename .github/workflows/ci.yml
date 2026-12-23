@@ -8,9 +8,14 @@ on:
 permissions:
   contents: read
 
+# Hosted macOS arm64 runners are often never acquired, so everything that passes
+# on Linux runs there. The one macOS job uses the Intel label and holds what
+# Linux cannot check: the tests on darwin (FSEvents watcher, APFS, /var and /tmp
+# symlinks) and a type check of the released darwin-arm64 target.
 jobs:
   test:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -25,7 +30,7 @@ jobs:
 
       - name: Test updater
         working-directory: go
-        run: go vet ./... && go test ./...
+        run: go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./... && go test ./...
 
       - name: Test analyzer and CLI
         working-directory: rust
@@ -33,3 +38,28 @@ jobs:
           cargo fmt -p promptscope-core -p promptscope-cli -- --check
           cargo clippy -p promptscope-core -p promptscope-cli --all-targets -- -D warnings
           cargo test -p promptscope-core -p promptscope-cli
+
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Test updater
+        working-directory: go
+        run: go test ./...
+
+      - name: Test analyzer and CLI
+        working-directory: rust
+        run: |
+          cargo test -p promptscope-core -p promptscope-cli
+          cargo check -p promptscope-core -p promptscope-cli --all-targets --target aarch64-apple-darwin
