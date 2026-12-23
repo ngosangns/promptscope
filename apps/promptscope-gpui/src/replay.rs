@@ -42,6 +42,10 @@ const SUB_ROWS: usize = 3;
 const LANE_HEIGHT: f32 = 30.0;
 /// Width of the lane name column.
 const LANE_LABEL_W: f32 = 132.0;
+/// Height of a lane's label when it sits above its track.
+const LANE_LABEL_H: f32 = 20.0;
+/// Probe slot of the timeline's track column.
+const AXIS_SLOT: &str = "promptscope-replay-axis";
 /// Height of the scrolling feed.
 const FEED_H: f32 = 250.0;
 
@@ -61,6 +65,7 @@ pub fn range_secs(value: &str) -> f64 {
 }
 
 /// Whether the speed control offers this value. It panics on anything else.
+#[cfg(any(test, feature = "devtools"))]
 pub fn supports_speed(speed: f32) -> bool {
     ely_gpui_component::media::SPEEDS.contains(&speed)
 }
@@ -284,6 +289,17 @@ fn clock(seconds: f64) -> String {
 }
 
 /// A clock on the axis: the hour for a short window, the day for a long one.
+/// How many gaps the time axis is cut into: as many of 4, 2 or 1 as leave the
+/// labels, `chars` long each, apart.
+fn axis_steps(width: Option<f32>, chars: usize) -> usize {
+    let label = chars as f32 * 7.5 + 12.;
+    let Some(width) = width else { return 1 };
+    [4, 2]
+        .into_iter()
+        .find(|steps| (*steps as f32 + 1.) * label <= width)
+        .unwrap_or(1)
+}
+
 fn tick(seconds: f64, range: &str) -> String {
     let format = if range == "6h" {
         "%H:%M"
@@ -727,36 +743,42 @@ fn timeline(
 ) -> Div {
     let palette = theme();
     let length = span.span();
+    // A narrow page has no room for a label column beside the track, so each
+    // label goes on its own line above it.
+    let stacked = window.narrow;
     let cursor_share = (((cursor - span.start) / length) as f32).clamp(0.0, 0.998);
     let lanes = lanes(window, indexes);
     let mut labels = v_stack().w(px(LANE_LABEL_W)).flex_shrink_0();
     let mut tracks = v_stack().w_full().min_w(px(0.)).relative();
     for (lane_ix, lane) in lanes.iter().enumerate() {
-        labels = labels.child(
-            div()
-                .h(px(LANE_HEIGHT))
-                .px_1()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .text_xs()
-                .child(
-                    div()
-                        .size(px(6.))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(ui::series(lane.color)),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("replay-lane-{lane_ix}")))
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_color(palette.muted)
-                        .tooltip(Tooltip::text(lane.label.clone()))
-                        .child(lane.label.clone()),
-                ),
-        );
+        let label = div()
+            .h(px(if stacked { LANE_LABEL_H } else { LANE_HEIGHT }))
+            .px_1()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .text_xs()
+            .child(
+                div()
+                    .size(px(6.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(ui::series(lane.color)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("replay-lane-{lane_ix}")))
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_color(palette.muted)
+                    .tooltip(Tooltip::text(lane.label.clone()))
+                    .child(lane.label.clone()),
+            );
+        if stacked {
+            tracks = tracks.child(label);
+        } else {
+            labels = labels.child(label);
+        }
         let mut track = div()
             .relative()
             .w_full()
@@ -790,12 +812,17 @@ fn timeline(
                 window.replay_reports.get(&session.id),
                 &window.replay_range,
             );
+            let size = if selected { 10. } else { 7. };
+            let share = share.min(0.998);
             let mut dot = div()
                 .id(SharedString::from(format!("replay-dot-{id}")))
                 .absolute()
-                .left(relative(share.min(0.998)))
+                .left(relative(share))
+                // The later the session, the more of the dot sits left of its
+                // time, so the newest one stays inside the track.
+                .ml(px(-size * share))
                 .top(px(4.0 + slot as f32 * 8.0))
-                .size(px(if selected { 10. } else { 7. }))
+                .size(px(size))
                 .rounded_full()
                 .cursor_pointer()
                 .tooltip(Tooltip::text(tip))
@@ -825,26 +852,32 @@ fn timeline(
             .w(px(1.))
             .bg(palette.accent.opacity(0.9)),
     );
+    let at = |share: f64| tick(span.start + length * share, &window.replay_range);
+    let steps = axis_steps(ns_ui::probed_width(AXIS_SLOT), at(0.).chars().count());
+    let times: Vec<String> = (0..=steps)
+        .map(|step| at(step as f64 / steps as f64))
+        .collect();
     let axis = div()
         .flex()
         .justify_between()
         .pt_1()
         .text_xs()
         .text_color(palette.muted)
-        .children((0..=4).map(|step| {
-            div().child(tick(
-                span.start + length * step as f64 / 4.0,
-                &window.replay_range,
-            ))
-        }));
-    let track_col = v_stack().flex_1().min_w(px(0.)).child(tracks).child(axis);
+        .children(times.into_iter().map(|time| div().flex_none().child(time)));
+    let track_col = v_stack()
+        .relative()
+        .flex_1()
+        .min_w(px(0.))
+        .child(ns_ui::width_probe(AXIS_SLOT))
+        .child(tracks)
+        .child(axis);
     div()
         .w_full()
         .min_w(px(0.))
         .flex()
         .items_start()
         .gap_3()
-        .child(labels)
+        .children((!stacked).then_some(labels))
         .child(track_col)
 }
 
@@ -1249,6 +1282,26 @@ fn ranked(title: &str, rows: &[(String, String)]) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_axis_never_draws_more_labels_than_fit() {
+        // "Dec 24 09:00" is 12 characters, the 6-hour range's "09:00" is 5.
+        for chars in [5, 12] {
+            let label = chars as f32 * 7.5;
+            let mut last = 0;
+            for width in 230..1600 {
+                let steps = axis_steps(Some(width as f32), chars);
+                assert!(
+                    (steps + 1) as f32 * label <= width as f32,
+                    "{chars} at {width}"
+                );
+                assert!(steps >= last, "a wider axis keeps its labels");
+                last = steps;
+            }
+            assert_eq!(last, 4);
+        }
+        assert_eq!(axis_steps(None, 12), 1);
+    }
 
     #[test]
     fn ranges_map_to_seconds_and_labels() {

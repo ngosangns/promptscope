@@ -20,6 +20,9 @@ use crate::{
 /// Events drawn per open turn before "Show more". A turn can hold hundreds.
 const TURN_ROWS: usize = 120;
 
+/// Probe slot of the trajectory's tab bar.
+const TAB_SLOT: &str = "promptscope-trail-tabs";
+
 /// What a kind of event is called on screen.
 pub(crate) fn kind_label(kind: &str) -> &'static str {
     match kind {
@@ -310,13 +313,14 @@ pub(crate) fn conversation(
             format!("Turn {turn}")
         };
         let mut prompt_line = div()
+            .w_full()
             .text_sm()
             .line_height(px(20.))
             .max_w(px(720.))
             .text_color(palette.text)
             .child(prompt.clone().unwrap_or_else(|| "(no prompt text)".into()));
         if !open {
-            prompt_line = prompt_line.line_clamp(2);
+            prompt_line = prompt_line.line_clamp(2).text_ellipsis();
         }
         let header = div()
             .id(SharedString::from(format!("turn-{turn}")))
@@ -411,14 +415,44 @@ pub(crate) fn conversation(
     body.child(toolbar).child(list)
 }
 
-/// The trajectory's tab bar: pinned above the scrolling page, scrolls sideways
-/// when the window is narrow, and ends with the filter toggle.
+/// Room the whole tab bar takes at one side padding.
+fn tabs_need(padding: f32) -> f32 {
+    TRAIL_TABS
+        .iter()
+        .map(|(_, label)| 2. * padding + 7.0 * label.chars().count() as f32)
+        .sum()
+}
+
+/// The trajectory's tab bar: pinned above the scrolling page, and ends with the
+/// filter toggle. When its own column cannot show every tab it becomes one
+/// select, so no view hides behind a sideways scroll.
 pub(crate) fn tab_row(
     id: &'static str,
     window: &PromptscopeWindow,
     cx: &mut Context<PromptscopeWindow>,
 ) -> Div {
     let palette = theme();
+    let room = ns_ui::probed_width(TAB_SLOT);
+    let picker = room.is_some_and(|room| room < tabs_need(8.)).then(|| {
+        let entity = cx.entity().clone();
+        ns_ui::select(
+            "trail-tab-select",
+            TRAIL_TABS
+                .iter()
+                .map(|(value, label)| ns_ui::SelectOption::new(*value, *label)),
+            Some(window.trail_tab.as_ref()),
+            "View",
+            move |value, _, cx| {
+                let value = value.clone();
+                entity.update(cx, |this, cx| {
+                    this.trail_tab = value;
+                    cx.notify();
+                });
+            },
+        )
+        .into_any_element()
+    });
+    let snug = room.is_some_and(|room| room < tabs_need(12.));
     let tabs = TRAIL_TABS.iter().map(|(value, label)| {
         let on = window.trail_tab.as_ref() == *value;
         let value = SharedString::from(*value);
@@ -429,8 +463,8 @@ pub(crate) fn tab_row(
             .tab_index(0)
             .flex_shrink_0()
             .h(px(36.))
-            .when(window.narrow, |tab| tab.px_2())
-            .when(!window.narrow, |tab| tab.px_3())
+            .when(snug, |tab| tab.px_2())
+            .when(!snug, |tab| tab.px_3())
             .flex()
             .items_center()
             .whitespace_nowrap()
@@ -451,16 +485,6 @@ pub(crate) fn tab_row(
             .when(!on, |tab| tab.hover(|style| style.text_color(theme().text)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.trail_tab = value.clone();
-                // Bring the chosen tab to the left edge of a scrolling bar.
-                let width = |label: &str| 24.0 + 7.5 * label.chars().count() as f32;
-                let before: f32 = TRAIL_TABS
-                    .iter()
-                    .take_while(|(id, _)| *id != value.as_ref())
-                    .map(|(_, label)| width(label))
-                    .sum();
-                let max = f32::from(this.tab_scroll.max_offset().x);
-                this.tab_scroll
-                    .set_offset(gpui::point(px(-before.min(max)), px(0.)));
                 cx.notify();
             }))
             .child(*label)
@@ -527,13 +551,18 @@ pub(crate) fn tab_row(
         .bg(palette.editor)
         .child(
             div()
-                .id(SharedString::from(format!("{id}-scroll")))
+                .relative()
                 .flex_1()
                 .min_w(px(0.))
+                .min_h(px(36.))
                 .flex()
-                .overflow_x_scroll()
-                .track_scroll(&window.tab_scroll)
-                .children(tabs),
+                .items_center()
+                .overflow_hidden()
+                .child(ns_ui::width_probe(TAB_SLOT))
+                .map(|bar| match picker {
+                    Some(picker) => bar.child(picker),
+                    None => bar.children(tabs),
+                }),
         )
         .child(filter)
 }
@@ -840,4 +869,17 @@ pub(crate) fn header(
         );
     }
     head.child(details)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tab_bar_fits_beside_the_filter_in_a_wide_page() {
+        // At the default window the session pane is about 500 wide.
+        assert!(tabs_need(8.) < 440.);
+        // The smallest window leaves about 270, which is the select's job.
+        assert!(tabs_need(8.) > 270.);
+    }
 }
