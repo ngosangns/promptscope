@@ -1,26 +1,68 @@
-//! Presentation helpers shared by the panes: section headings, stat cards,
-//! ranked breakdown lists, and the number, time, and title formats they use.
+//! The number, time, and title formats the pages use, and the few places
+//! where a page puts stock parts together.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ely_gpui_component::primitives::Tooltip;
 use gpui::{
-    Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Rgba, SharedString,
-    StatefulInteractiveElement, Styled, div, px, relative, rgb,
+    App, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
+use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use jiff::{Timestamp, tz::TimeZone};
-use ns_ui::theme;
 
 use crate::scan::Session;
 
-/// Series colors, in a fixed order so a name keeps its color on every page.
-/// One accent, then the semantic hues the chrome already uses.
-const SERIES: [u32; 8] = [
-    0xc6b4ff, 0x7ec8ff, 0x5ddea0, 0xffd27a, 0xff8d98, 0x2ee0c8, 0xf0a6ff, 0xa3aec0,
-];
+/// Series colors from the theme, in a fixed order so a name keeps its color.
+pub(crate) fn series(index: usize, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    let hues = [
+        theme.primary,
+        theme.blue,
+        theme.green,
+        theme.yellow,
+        theme.red,
+        theme.cyan,
+        theme.magenta,
+        theme.muted_foreground,
+    ];
+    hues[index % hues.len()]
+}
 
-pub(crate) fn series(index: usize) -> Rgba {
-    rgb(SERIES[index % SERIES.len()])
+/// The mark drawn before a session's title: the agent's own logo where ns-ui
+/// has one, else Lucide's bot.
+pub(crate) fn agent_icon(source: &str) -> Icon {
+    let mark = match source {
+        "grok" => "agent-grok",
+        "kiro-ide" => "agent-kiro",
+        "kiro-cli" => "agent-kiro-cli",
+        "omp" => "agent-omp",
+        "pi" => "agent-pi",
+        "devin" => "agent-devin",
+        "dsh" => "agent-dsh",
+        "qoder-cli" | "qoder-ide" => "agent-qoder",
+        _ => return Icon::new(IconName::Bot),
+    };
+    Icon::default().path(format!("icons/{mark}.svg"))
+}
+
+/// A stock tooltip on any element.
+pub(crate) fn tip(
+    id: impl Into<gpui::ElementId>,
+    text: impl Into<SharedString>,
+    child: impl IntoElement,
+) -> impl IntoElement {
+    let text = text.into();
+    div()
+        .id(id)
+        .child(child)
+        .tooltip(move |window: &mut Window, cx: &mut App| {
+            Tooltip::new(text.clone()).build(window, cx)
+        })
 }
 
 /// `13260610` as `13,260,610`.
@@ -249,25 +291,16 @@ pub(crate) fn row_meta(session: &Session) -> String {
     parts.join(" · ")
 }
 
-/// A section heading: one style for every page. Sentence case, no marker.
+/// A section heading: one style for every page.
 pub(crate) fn heading(text: impl Into<SharedString>) -> Div {
-    div()
-        .mt_2()
-        .h(px(24.))
-        .flex()
-        .items_center()
-        .text_sm()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme().text)
-        .child(text.into())
+    div().mt_2().text_base().font_semibold().child(text.into())
 }
 
-/// Explanatory text under a heading. 12px, the muted color on every surface.
-pub(crate) fn note(text: impl Into<SharedString>) -> Div {
+/// Explanatory text under a heading.
+pub(crate) fn note(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_xs()
-        .line_height(px(18.))
-        .text_color(theme().muted)
+        .text_color(cx.theme().muted_foreground)
         .child(text.into())
 }
 
@@ -278,174 +311,98 @@ pub(crate) fn stat_card(
     value: String,
     caption: &str,
     exact: Option<String>,
+    cx: &App,
 ) -> impl IntoElement {
-    let theme = theme();
-    let card = div()
-        .id(id)
-        .flex_1()
-        .min_w(px(150.))
-        .p_3()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .rounded_lg()
-        .bg(theme.panel)
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .text_size(px(24.))
-                .line_height(px(30.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text)
-                .child(value),
-        )
-        .child(
-            div()
-                .text_xs()
-                .line_height(px(18.))
-                .text_color(theme.muted)
-                .child(caption.to_string()),
-        );
+    let card = GroupBox::new()
+        .outline()
+        .title(SharedString::from(label.to_string()))
+        .child(div().text_2xl().font_semibold().child(value))
+        .child(note(caption.to_string(), cx));
+    // The hint wraps the card inside the flex cell, so every cell grows alike.
+    let cell = div().flex_1().min_w_40();
     match exact {
-        Some(exact) => card.tooltip(Tooltip::text(exact)).into_any_element(),
-        None => card.into_any_element(),
+        Some(exact) => cell.child(tip(id, exact, card)),
+        None => cell.child(card),
     }
 }
 
-/// Numbers on one wrapping line: a bold value then its label, dot-separated.
-pub(crate) fn stat_line(items: Vec<(String, String)>) -> Div {
-    let theme = theme();
-    let mut line = div()
+/// Numbers on one wrapping line: a bold value then its label.
+pub(crate) fn stat_line(items: Vec<(String, String)>, cx: &App) -> Div {
+    h_flex()
         .w_full()
-        .flex()
         .flex_wrap()
-        .items_baseline()
-        .gap_x_2()
-        .text_xs()
-        .line_height(px(18.))
-        .text_color(theme.muted);
-    for (index, (value, label)) in items.into_iter().enumerate() {
-        if index > 0 {
-            line = line.child("·");
-        }
-        line = line.child(
-            div()
-                .flex()
+        .gap_x_4()
+        .gap_y_1()
+        .text_sm()
+        .children(items.into_iter().map(|(value, label)| {
+            h_flex()
                 .gap_1()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .child(value),
-                )
-                .child(label),
-        );
-    }
-    line
+                .child(div().font_semibold().child(value))
+                .child(div().text_color(cx.theme().muted_foreground).child(label))
+        }))
 }
 
-/// Ranked parts of a whole: one stacked bar, then a legend with the name,
-/// the amount (right-aligned), and the share. Shows the first `top` parts and
-/// folds the rest into `+k more`. `exact` writes the tooltip for a part.
+/// Ranked parts of a whole: for each, its name, amount, share, and a bar.
+/// Shows the first `top` parts and folds the rest into `+k more`. `exact`
+/// writes the tooltip for a part.
 pub(crate) fn breakdown(
     id: &'static str,
     rows: &[(String, i64)],
     top: usize,
     show: fn(i64) -> String,
     exact: fn(i64) -> String,
+    cx: &App,
 ) -> Div {
-    let theme = theme();
     let rows: Vec<&(String, i64)> = rows.iter().filter(|(_, value)| *value > 0).collect();
     let total: i64 = rows.iter().map(|(_, value)| *value).sum();
     if total <= 0 {
         return div();
     }
-    let mut parts: Vec<(String, i64, Rgba)> = rows
-        .iter()
-        .take(top)
-        .enumerate()
-        .map(|(index, (name, value))| (name.clone(), *value, series(index)))
-        .collect();
+    let mut parts: Vec<(String, i64)> = rows.iter().take(top).map(|row| (*row).clone()).collect();
     if rows.len() > top {
         let rest: i64 = rows.iter().skip(top).map(|(_, value)| *value).sum();
-        parts.push((format!("+{} more", rows.len() - top), rest, rgb(SERIES[7])));
+        parts.push((format!("+{} more", rows.len() - top), rest));
     }
-    let bar = parts.iter().fold(
-        div()
-            .w_full()
-            .h(px(8.))
-            .flex()
-            .gap(px(1.))
-            .rounded_full()
-            .overflow_hidden(),
-        |bar, (_, value, color)| {
-            bar.child(
-                div()
-                    .h_full()
-                    .min_w(px(2.))
-                    .w(relative(*value as f32 / total as f32))
-                    .bg(*color),
-            )
-        },
-    );
-    let legend = parts
-        .iter()
-        .enumerate()
-        .map(|(index, (name, value, color))| {
-            let share = *value as f64 / total as f64 * 100.0;
-            div()
-                .id(SharedString::from(format!("{id}-{index}")))
-                .h(px(24.))
-                .px_1()
-                .flex()
-                .items_center()
-                .gap_2()
-                .rounded_sm()
-                .text_xs()
-                .hover(|style| style.bg(theme.hover))
-                .tooltip(Tooltip::text(format!("{name}: {}", exact(*value))))
-                .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(*color))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_color(theme.text)
-                        .child(name.clone()),
-                )
-                .child(
-                    div()
-                        .w(px(64.))
-                        .flex_shrink_0()
-                        .text_right()
-                        .text_color(theme.text)
-                        .child(show(*value)),
-                )
-                .child(
-                    div()
-                        .w(px(48.))
-                        .flex_shrink_0()
-                        .text_right()
-                        .text_color(theme.muted)
-                        .child(if share < 0.1 {
-                            "<0.1%".to_string()
-                        } else {
-                            format!("{share:.1}%")
-                        }),
-                )
-        });
-    div()
+    v_flex()
         .w_full()
-        .flex()
-        .flex_col()
         .gap_2()
-        .child(bar)
-        .child(div().flex().flex_col().children(legend))
+        .children(parts.into_iter().enumerate().map(|(index, (name, value))| {
+            let share = value as f64 / total as f64 * 100.0;
+            let shown = if share < 0.1 {
+                "<0.1%".to_string()
+            } else {
+                format!("{share:.1}%")
+            };
+            let row = v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                        .child(div().flex_shrink_0().child(show(value)))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .min_w_12()
+                                .whitespace_nowrap()
+                                .text_right()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(shown),
+                        ),
+                )
+                .child(
+                    Progress::new(SharedString::from(format!("{id}-bar-{index}")))
+                        .color(series(index, cx))
+                        .value(share as f32)
+                        .accessibility_label(SharedString::from(format!("{name} share"))),
+                );
+            tip(
+                SharedString::from(format!("{id}-{index}")),
+                format!("{name}: {}", exact(value)),
+                row,
+            )
+        }))
 }
 
 #[cfg(test)]

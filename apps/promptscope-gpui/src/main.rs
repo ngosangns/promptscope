@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod bench;
 mod convo;
+mod lanes;
 mod live;
 mod panel;
 #[cfg(feature = "devtools")]
@@ -11,6 +12,8 @@ mod perf;
 mod replay;
 mod scan;
 mod settings;
+mod tables;
+mod trail;
 mod tray;
 mod ui;
 mod views;
@@ -20,26 +23,29 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    Context, Entity, FocusHandle, IntoElement, PromptButton, PromptLevel, Render, ScrollHandle,
-    ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, Window, div, prelude::*,
-    px,
+    AnyWindowHandle, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, PromptButton, PromptLevel, Render, ScrollHandle,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use std::rc::Rc;
 
-use ely_gpui_component::charts::{AreaChart, Series};
-use ely_gpui_component::data_display::{DescriptionList, Tone};
-use ely_gpui_component::debug::{Span, TimelineProfiler};
-use ely_gpui_component::feedback::{ToastViewport, Toaster};
-use ely_gpui_component::forms::{Choice, InputEvent, Select, Switch, TextInput};
-use ely_gpui_component::layout::{ScrollArea, h_stack, v_stack};
-use ely_gpui_component::lists::ListItem;
-use ely_gpui_component::navigation::Tabs;
-use ely_gpui_component::primitives::{Severity, Tooltip};
-use ely_gpui_component::tables::{Cell, Column, DataTable, Row};
-use ely_gpui_component::theme::Density;
-use ns_ui::{
-    awareness, button, chrome_full_height, icon, loading_pane, nav_row, notify, quiet_button,
-    section_label, settings_rail, side_column, text_block, theme, working_row,
+use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::list::{ListEvent, ListState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::setting::{
+    SettingField, SettingGroup, SettingItem, SettingPage, Settings,
+};
+use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::slider::{SliderEvent, SliderState};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::{
+    ActiveTheme as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use scan::{Digest, Library, STANDING_LABELS, Session};
 use serde_json::Value;
@@ -47,6 +53,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::live::{LiveCenter, LiveTarget, WindowMemory};
+pub(crate) use crate::trail::{count, origin, took};
 
 pub(crate) const AGENTS: &[(&str, &str)] = &[
     ("grok", "Grok"),
@@ -224,9 +231,9 @@ struct PromptscopeWindow {
     skipped: u32,
     notes: String,
     query: String,
-    /// Ely's text input owns the caret, selection, and undo history; the
+    /// Kit's input owns the caret, selection, and undo history; the
     /// subscription mirrors its value into `query`, which the filter reads.
-    query_input: Entity<TextInput>,
+    query_input: Entity<InputState>,
     _query_sub: Subscription,
     source: Option<String>,
     workspace: Option<String>,
@@ -243,7 +250,6 @@ struct PromptscopeWindow {
     trajectory: Vec<Trail>,
     busy: bool,
     status: String,
-    toaster: Entity<Toaster>,
     generation: u64,
     update_text: String,
     update_ready: bool,
@@ -268,13 +274,23 @@ struct PromptscopeWindow {
     /// Per-session summaries parsed from reports, kept for the Replay panel.
     replay_reports: HashMap<String, replay::ReplayReport>,
     overview_scroll: ScrollHandle,
-    session_list_scroll: UniformListScrollHandle,
     session_detail_scroll: ScrollHandle,
-    sidebar_scroll: ScrollHandle,
-    /// The workspace row the sidebar last scrolled to.
-    sidebar_at: Option<String>,
-    /// Keyboard focus for the session list, so Up and Down move the selection.
-    list_focus: FocusHandle,
+    /// The session list. It owns its keyboard focus and Up/Down.
+    list: Entity<ListState<views::SessionRows>>,
+    _list_sub: Subscription,
+    /// A row the next frame scrolls to, and a search box it empties: both
+    /// need the window, which the callers do not have.
+    list_scroll: Option<(usize, ScrollStrategy)>,
+    clear_search: bool,
+    replay_slider: Entity<SliderState>,
+    _slider_sub: Subscription,
+    tables: Tables,
+    /// Focused while Settings is up, so Escape closes it.
+    settings_focus: FocusHandle,
+    settings_focused: bool,
+    window_handle: AnyWindowHandle,
+    /// Width of the area beside the sidebar, from the last frame.
+    content_width: f32,
     /// The editor area is too narrow for list and detail side by side.
     narrow: bool,
     /// Which workspace pane shows when `narrow`: `sessions` or `overview`.
@@ -313,6 +329,30 @@ struct PromptscopeWindow {
     memory: Rc<RefCell<WindowMemory>>,
 }
 
+/// The data tables of the trajectory and prompt tabs. Each keeps its sort and
+/// column widths between frames.
+struct Tables {
+    trail_tools: tables::Table,
+    events: tables::Table,
+    standing: tables::Table,
+    skills: tables::Table,
+    mcp: tables::Table,
+    tool_cost: tables::Table,
+}
+
+impl Tables {
+    fn new(window: &mut Window, cx: &mut gpui::App) -> Self {
+        Self {
+            trail_tools: tables::new_table(window, cx),
+            events: tables::new_table(window, cx),
+            standing: tables::new_table(window, cx),
+            skills: tables::new_table(window, cx),
+            mcp: tables::new_table(window, cx),
+            tool_cost: tables::new_table(window, cx),
+        }
+    }
+}
+
 /// Quiet period after a keystroke before the list refilters.
 const QUERY_DEBOUNCE_MS: u64 = 130;
 
@@ -328,32 +368,67 @@ impl PromptscopeWindow {
     ) -> Self {
         let saved = memory.borrow().clone();
         let query_input =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("Search title, path, id…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search title, path, id…"));
         if !saved.query.is_empty() {
             let text = saved.query.clone();
-            query_input.update(cx, |input, cx| input.set_text(text, cx));
+            query_input.update(cx, |input, cx| input.set_value(text, window, cx));
         }
         let _query_sub = cx.subscribe_in(
             &query_input,
             window,
-            |this, _, event: &InputEvent, _, cx| match event {
-                InputEvent::Changed => {
-                    let text = this.query_input.read(cx).text().to_string();
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let text = this.query_input.read(cx).value().to_string();
                     if text != this.query {
                         this.query = text;
                         this.schedule_refilter(cx);
                         cx.notify();
                     }
                 }
-                // Enter, or a dev command, applies the search at once.
-                InputEvent::Submit => {
-                    this.query = this.query_input.read(cx).text().to_string();
+                // Enter applies the search at once and hands the arrows to the
+                // list, which Kit keeps out of the Tab order.
+                InputEvent::PressEnter { .. } => {
+                    this.query = this.query_input.read(cx).value().to_string();
                     this.refilter();
+                    this.list.update(cx, |list, cx| list.focus(window, cx));
                     cx.notify();
                 }
                 _ => {}
             },
         );
+        let rows = views::SessionRows {
+            window: cx.weak_entity(),
+            count: 0,
+            selected: None,
+        };
+        let list = cx.new(|cx| ListState::new(rows, window, cx));
+        let _list_sub = cx.subscribe(&list, |this, _, event: &ListEvent, cx| {
+            if let ListEvent::Select(at) | ListEvent::Confirm(at) = event
+                && let Some(&slot) = this.shown.get(at.row)
+            {
+                let id = this.sessions[slot].id.clone();
+                if this.selected.as_ref() != Some(&id) {
+                    this.open(id, cx);
+                }
+            }
+        });
+        let replay_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(1.)
+                .step(0.001)
+                .default_value(0.)
+        });
+        let _slider_sub = cx.subscribe(&replay_slider, |this, _, event: &SliderEvent, cx| {
+            if let SliderEvent::Change(value) = event {
+                let share = f64::from(value.start());
+                this.set_replay_playing(false, cx);
+                if let Some(span) = this.replay_window().map(|window| window.span()) {
+                    this.replay_at = share.clamp(0.0, 1.0) * span;
+                }
+                cx.notify();
+            }
+        });
         let mut window_state = Self {
             sessions: Vec::new(),
             digests: Digests::default(),
@@ -373,7 +448,6 @@ impl PromptscopeWindow {
             trajectory: Vec::new(),
             busy: true,
             status: "Scanning".into(),
-            toaster: cx.new(|_| Toaster::default()),
             generation: 0,
             update_text: String::new(),
             update_ready: false,
@@ -390,11 +464,18 @@ impl PromptscopeWindow {
             replay_error: String::new(),
             replay_reports: HashMap::new(),
             overview_scroll: ScrollHandle::new(),
-            session_list_scroll: UniformListScrollHandle::new(),
             session_detail_scroll: ScrollHandle::new(),
-            sidebar_scroll: ScrollHandle::new(),
-            sidebar_at: None,
-            list_focus: cx.focus_handle(),
+            list,
+            _list_sub,
+            list_scroll: None,
+            clear_search: false,
+            replay_slider,
+            _slider_sub,
+            tables: Tables::new(window, cx),
+            settings_focus: cx.focus_handle(),
+            settings_focused: false,
+            window_handle: window.window_handle(),
+            content_width: f32::from(window.viewport_size().width),
             narrow: false,
             ws_view: saved.ws_view.clone().into(),
             details_open: false,
@@ -421,8 +502,9 @@ impl PromptscopeWindow {
         // Deferred: the live center may be mid-update while it builds this window.
         let owner = live.clone();
         let handle = window.window_handle();
-        cx.defer_in(window, move |_, _, cx| {
-            owner.update(cx, |live, cx| live.attach_main(handle, cx));
+        let view = cx.weak_entity();
+        cx.defer(move |cx| {
+            owner.update(cx, |live, cx| live.attach_main(handle, view, cx));
         });
         window_state.scan(cx);
         window_state
@@ -555,28 +637,24 @@ impl PromptscopeWindow {
     /// puts it near the top, for a list that was just switched to another
     /// workspace; otherwise the list moves only as far as it must.
     fn scroll_to_row(&mut self, row: usize, top: bool) {
-        self.session_list_scroll.scroll_to_item(
+        self.list_scroll = Some((
             row,
             if top {
                 ScrollStrategy::Top
             } else {
                 ScrollStrategy::Nearest
             },
-        );
+        ));
     }
 
-    /// Scrolls the session list to `y` points, as a wheel would. Perf runs only.
+    /// Scrolls the session list towards `y` points, as a wheel would. Perf runs only.
     #[cfg(feature = "devtools")]
     fn perf_scroll_list(&mut self, y: f32) {
-        self.session_list_scroll
-            .0
-            .borrow()
-            .base_handle
-            .set_offset(gpui::point(px(0.), px(-y)));
+        self.list_scroll = Some(((y / 48.) as usize, ScrollStrategy::Top));
     }
 
     /// Makes the list show the session's own workspace, with its row in view.
-    fn follow_session(&mut self, session: &Session, cx: &mut Context<Self>) {
+    fn follow_session(&mut self, session: &Session) {
         let moved = self.workspace.as_deref() != Some(session.cwd.as_str());
         let hidden_by_source = self
             .source
@@ -598,8 +676,7 @@ impl PromptscopeWindow {
                 .iter()
                 .any(|&index| self.sessions[index].id == session.id)
         {
-            self.query_input
-                .update(cx, |input, cx| input.set_text("", cx));
+            self.clear_search = true;
             self.query.clear();
             self.refilter();
         }
@@ -722,8 +799,100 @@ impl PromptscopeWindow {
         }
     }
 
-    fn notice(&mut self, severity: Severity, text: &str, cx: &mut Context<Self>) {
-        notify(&self.toaster, severity, text, cx);
+    /// Shows a toast. A warning or an error stays until it is closed, so a
+    /// later success cannot push it out of sight unread.
+    fn notice(&mut self, note: Notification, cx: &mut Context<Self>) {
+        let handle = self.window_handle;
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| window.push_notification(note, cx));
+        });
+    }
+
+    fn notice_success(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        self.notice(Notification::success(text), cx);
+    }
+
+    fn notice_warning(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice(Notification::warning(text.into()).autohide(false), cx);
+    }
+
+    fn copy_analysis(&mut self, cx: &mut Context<Self>) {
+        if self.report.is_empty() || self.report.starts_with("Reading") {
+            self.notice_warning("No analysis yet.", cx);
+        } else if ns_ui::copy_text(&self.report) {
+            self.notice_success("Analysis copied.", cx);
+        } else {
+            self.notice_warning("Could not copy the analysis.", cx);
+        }
+    }
+
+    /// Settings' Light appearance switch: saved, then the shared theme reloads.
+    fn set_light(&mut self, light: bool, cx: &mut Context<Self>) {
+        self.live.update(cx, |live, cx| live.set_light(light, cx));
+        cx.refresh_windows();
+    }
+
+    fn set_hide_missing(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.hide_missing_workspaces = on;
+        self.live
+            .update(cx, |live, cx| live.set_hide_missing_workspaces(on, cx));
+        self.release_hidden_place();
+        self.refilter();
+        cx.notify();
+    }
+
+    /// Opens the Replay screen from the start of its range.
+    fn show_replay(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        self.replay_open = true;
+        self.workspace = None;
+        self.selected = None;
+        self.report.clear();
+        self.clear_trail();
+        self.refilter();
+        self.replay_at = 0.0;
+        cx.notify();
+    }
+
+    fn show_overview(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        self.leave_replay(cx);
+        self.go_overview();
+        cx.notify();
+    }
+
+    fn show_workspace(&mut self, cwd: String, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        self.leave_replay(cx);
+        self.workspace = Some(cwd);
+        self.selected = None;
+        self.ws_view = "sessions".into();
+        self.report.clear();
+        self.clear_trail();
+        self.refilter();
+        cx.notify();
+    }
+
+    fn sidebar_width(viewport: f32) -> f32 {
+        if viewport < 800. { 200. } else { 256. }
+    }
+
+    /// The session list's width beside a detail.
+    fn list_width(&self) -> f32 {
+        if self.content_width < 900. {
+            280.
+        } else {
+            320.
+        }
+    }
+
+    /// The width the detail pane draws in.
+    fn detail_width(&self) -> f32 {
+        if self.narrow || self.selected.is_none() {
+            self.content_width
+        } else {
+            self.content_width - self.list_width()
+        }
     }
 
     fn scan(&mut self, cx: &mut Context<Self>) {
@@ -757,7 +926,8 @@ impl PromptscopeWindow {
                 apply_library(this, loaded.0, loaded.1, cx);
                 let found = this.sessions.len();
                 if found == 0 {
-                    this.notice(Severity::Warning, "No sessions found on disk.", cx);
+                    // Auto-hides: the empty page says the same, under the toast.
+                    this.notice(Notification::warning("No sessions found on disk."), cx);
                 } else {
                     let skipped = this.skipped;
                     let text = if skipped > 0 {
@@ -765,7 +935,7 @@ impl PromptscopeWindow {
                     } else {
                         format!("Scanned {found} sessions")
                     };
-                    this.notice(Severity::Success, &text, cx);
+                    this.notice(Notification::success(text), cx);
                 }
                 cx.notify();
             })
@@ -902,8 +1072,8 @@ impl PromptscopeWindow {
             return;
         };
         self.leave_replay(cx);
-        ns_ui::show_detail();
-        self.follow_session(&session, cx);
+        self.settings_open = false;
+        self.follow_session(&session);
         self.selected = Some(id.clone());
         self.clear_trail();
         self.session_detail_scroll
@@ -936,7 +1106,7 @@ impl PromptscopeWindow {
                 }
                 this.report = loaded.0;
                 if this.report.trim().is_empty() {
-                    this.notice(Severity::Warning, "The analysis came back empty.", cx);
+                    this.notice_warning("The analysis came back empty.", cx);
                 }
                 let (trail, analysis) = loaded.1;
                 this.report_error = loaded.2;
@@ -987,14 +1157,15 @@ impl PromptscopeWindow {
         self.status = report.text.clone();
         self.update_text = report.text.clone();
         self.update_ready = report.available;
-        let severity = if report.available {
-            Severity::Info
+        let text = report.text.clone();
+        let note = if report.available {
+            Notification::info(text)
         } else if report.latest.is_empty() {
-            Severity::Warning
+            Notification::warning(text).autohide(false)
         } else {
-            Severity::Success
+            Notification::success(text)
         };
-        self.notice(severity, &report.text, cx);
+        self.notice(note, cx);
         cx.notify();
     }
 
@@ -1138,233 +1309,344 @@ fn session_from_target(target: &LiveTarget) -> Session {
     session
 }
 
-impl Render for PromptscopeWindow {
-    fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(feature = "devtools")]
-        let _clock = perf::clock();
-        let counts = &self.derived.source_counts;
-        let workspaces = &self.derived.workspaces;
-        // Overview and Replay stay put; only the workspace list scrolls.
-        let pinned = div()
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .w_full()
-            .py_1()
-            .border_b_1()
-            .border_color(theme().border)
-            .child(nav_row(
-                "overview",
-                "Overview",
-                "grid",
-                !self.replay_open && self.workspace.is_none() && self.selected.is_none(),
-                None,
-                cx.listener(|this, _, _, cx| {
-                    this.leave_replay(cx);
-                    this.go_overview();
-                    cx.notify();
-                }),
-            ))
-            .child(nav_row(
-                "replay",
-                "Replay",
-                "history",
-                self.replay_open,
-                None,
-                cx.listener(|this, _, _, cx| {
-                    this.replay_open = true;
-                    this.workspace = None;
-                    this.selected = None;
-                    this.report.clear();
-                    this.clear_trail();
-                    this.refilter();
-                    this.replay_at = 0.0;
-                    cx.notify();
-                }),
-            ));
-        let mut workspace_list = div().flex().flex_col().pb_1();
-        // The list is capped, so a workspace past the cap that the user is in
-        // (for example through an opened session) is added after the rest.
-        let active = (!self.replay_open)
-            .then(|| self.workspace.clone())
-            .flatten();
-        let mut listed: Vec<&WorkspaceRow> = workspaces.iter().take(40).collect();
-        if let Some(extra) = active
+impl PromptscopeWindow {
+    /// Hands the widgets that keep their own state what this frame holds.
+    fn sync_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.clear_search) {
+            self.query_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        let count = self.shown.len();
+        let selected = self
+            .selected
             .as_ref()
-            .and_then(|cwd| workspaces.iter().skip(40).find(|row| &row.cwd == cwd))
-        {
-            listed.push(extra);
-        }
-        // Keep the active workspace's row in view when it changes.
-        if active != self.sidebar_at {
-            if let Some(row) = active
-                .as_ref()
-                .and_then(|cwd| listed.iter().position(|row| &row.cwd == cwd))
-            {
-                // The scroll content starts with rows of 36px. Overview, Replay,
-                // and the Workspace heading sit outside this scroll.
-                let top = row as f32 * 36.0;
-                let view = f32::from(self.sidebar_scroll.bounds().size.height);
-                let seen = -f32::from(self.sidebar_scroll.offset().y);
-                if view <= 0.0 || top < seen || top + 36.0 > seen + view {
-                    let target = (top - (view.max(300.0) - 36.0) / 2.0).max(0.0);
-                    self.sidebar_scroll
-                        .set_offset(gpui::point(px(0.), px(-target)));
-                }
+            .and_then(|id| {
+                self.shown
+                    .iter()
+                    .position(|&slot| &self.sessions[slot].id == id)
+            })
+            .map(|row| IndexPath::default().row(row));
+        let scroll = self.list_scroll.take();
+        self.list.update(cx, |list, cx| {
+            let rows = list.delegate_mut();
+            let changed = rows.count != count;
+            rows.count = count;
+            if rows.selected != selected {
+                list.set_selected_index(selected, window, cx);
             }
-            self.sidebar_at = active;
+            if let Some((row, strategy)) = scroll {
+                list.scroll_to_item(IndexPath::default().row(row), strategy, window, cx);
+            }
+            if changed {
+                cx.notify();
+            }
+        });
+        if self.replay_open
+            && let Some(span) = self.replay_window().map(|span| span.span())
+        {
+            let share = (self.replay_at / span).clamp(0.0, 1.0) as f32;
+            self.replay_slider.update(cx, |slider, cx| {
+                if (slider.value().start() - share).abs() > 0.0005 {
+                    slider.set_value(share, window, cx);
+                }
+            });
         }
-        for (index, row) in listed.into_iter().enumerate() {
-            let picked = !self.replay_open && self.workspace.as_ref() == Some(&row.cwd);
-            workspace_list = workspace_list.child(workspace_row(index, row, picked, cx));
+        if self.settings_open != self.settings_focused {
+            self.settings_focused = self.settings_open;
+            if self.settings_open {
+                window.focus(&self.settings_focus, cx);
+            }
         }
-        let time_entity = cx.entity().clone();
-        let time_filter = div()
-            .flex_shrink_0()
+    }
+
+    fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> Sidebar<SidebarGroup<SidebarMenu>> {
+        let entity = cx.entity();
+        let range = self.time_range.clone();
+        let range_label = TIME_RANGES
+            .iter()
+            .find(|(id, ..)| *id == range.as_ref())
+            .map_or("All time", |(_, label, _)| *label);
+        let time = Button::new("time-range")
+            .small()
+            .outline()
             .w_full()
-            .pb_2()
-            .border_b_1()
-            .border_color(theme().border)
-            .child(section_label("Time"))
-            .child(
-                div().px_3().child(
-                    Select::new(
-                        "time-range",
-                        TIME_RANGES
-                            .iter()
-                            .map(|(id, label, _)| Choice::new(*id, *label)),
+            .label(range_label)
+            .dropdown_caret(true)
+            .tooltip("Limit sessions by when they last changed")
+            .dropdown_menu(move |menu, _, _| {
+                TIME_RANGES.iter().fold(menu, |menu, (id, label, _)| {
+                    let entity = entity.clone();
+                    menu.item(
+                        PopupMenuItem::new(*label)
+                            .checked(*id == range.as_ref())
+                            .on_click(move |_, _, cx| {
+                                entity.update(cx, |this, cx| {
+                                    this.set_time_range((*id).into());
+                                    cx.notify();
+                                });
+                            }),
                     )
-                    .selected(self.time_range.clone())
-                    .on_change(move |value, _, cx| {
-                        let value = value.clone();
-                        time_entity.update(cx, |this, cx| {
-                            this.set_time_range(value);
-                            cx.notify();
-                        });
-                    }),
-                ),
-            );
-        let sidebar = div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_h(px(0.))
-            .child(pinned)
-            .child(time_filter)
+                })
+            });
+        let library = !self.settings_open;
+        let places = SidebarMenu::new()
             .child(
-                div()
-                    .flex_shrink_0()
-                    .w_full()
-                    .child(section_label("Workspace")),
+                SidebarMenuItem::new("Overview")
+                    .icon(IconName::LayoutGrid)
+                    .active(
+                        library
+                            && !self.replay_open
+                            && self.workspace.is_none()
+                            && self.selected.is_none(),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.show_overview(cx))),
             )
             .child(
-                ScrollArea::new("sidebar-scroll")
-                    .vertical()
-                    .track_scroll(&self.sidebar_scroll)
-                    .w_full()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(workspace_list),
+                SidebarMenuItem::new("Replay")
+                    .icon(IconName::RotateCcwClock)
+                    .active(library && self.replay_open)
+                    .on_click(cx.listener(|this, _, _, cx| this.show_replay(cx))),
+            )
+            .child(
+                SidebarMenuItem::new("Settings")
+                    .icon(IconName::Settings)
+                    .active(self.settings_open)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings_open = !this.settings_open;
+                        cx.notify();
+                    })),
             );
 
-        self.narrow = ns_ui::body_width() < NARROW_BELOW;
-        let title = editor_title(self);
-        let on_session = !self.replay_open && self.selected.is_some();
-        let mut body = div()
-            .size_full()
-            .flex_1()
-            .min_h(px(0.))
-            .min_w(px(0.))
-            .flex()
-            .flex_col();
-        if !self.replay_open && !on_session {
-            body = body.child(
-                div()
-                    .flex_shrink_0()
-                    .px_4()
-                    .py_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme().border)
-                    .child(button(
-                        "rescan",
-                        "refresh",
-                        "Rescan",
-                        cx.listener(|this, _, _, cx| this.scan(cx)),
-                    ))
-                    .children(
-                        (self.busy && !self.sessions.is_empty())
-                            .then(|| working_row("rescan-wait", "Rescanning…")),
-                    ),
-            );
-        }
-        if self.busy && self.sessions.is_empty() && !self.replay_open {
-            body = body.child(loading_pane("scan-wait", "Scanning library…"));
-        } else if self.replay_open {
-            body = body.child(
-                div()
-                    .id("replay-scroll")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .p_4()
-                    .child(replay::view(self, cx)),
-            );
-        } else {
-            body = body.child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .min_w(px(0.))
-                    .child(views::page(self, counts, cx)),
-            );
-        }
-        let matched = self.shown.len();
-        let meta = format!(
-            "{} on disk · {} shown · cache {}",
-            self.sessions.len(),
-            matched,
-            self.digests.len()
+        // The list is capped, so a workspace past the cap that the user is in
+        // (for example through an opened session) comes first.
+        let active = (library && !self.replay_open)
+            .then(|| self.workspace.clone())
+            .flatten();
+        let workspaces = &self.derived.workspaces;
+        let past_cap = active
+            .as_ref()
+            .and_then(|cwd| workspaces.iter().skip(40).find(|row| &row.cwd == cwd));
+        let rows = SidebarMenu::new().children(
+            past_cap
+                .into_iter()
+                .chain(workspaces.iter().take(40))
+                .map(|row| {
+                    let cwd = row.cwd.clone();
+                    let count = ui::grouped(row.count as i64);
+                    SidebarMenuItem::new(format!("{}{}", row.hint, row.name))
+                        .icon(IconName::Folder)
+                        .active(active.as_ref() == Some(&row.cwd))
+                        .suffix(move |_, cx| {
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(count.clone())
+                        })
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.show_workspace(cwd.clone(), cx)),
+                        )
+                }),
         );
-        let settings = self.settings_open.then(|| {
-            side_column("Settings", promptscope_settings(self, cx))
-                .w(px(360.))
-                .into_any_element()
-        });
-        let toasts = ToastViewport::new("promptscope-toasts", &self.toaster);
-        let chrome = chrome_full_height(
-            sidebar,
-            title,
-            body,
-            settings,
-            Some(
-                settings_rail(
-                    "rail-rescan",
-                    "refresh",
-                    false,
-                    "Rescan",
-                    cx.listener(|this, _, _, cx| this.scan(cx)),
-                    self.settings_open,
-                    if self.settings_open {
-                        "Close settings"
-                    } else {
-                        "Open settings"
-                    },
-                    cx.listener(|this, _, _, cx| {
-                        this.settings_open = !this.settings_open;
+        Sidebar::new("sidebar")
+            .collapsible(false)
+            .w(px(width))
+            .header(time)
+            .child(SidebarGroup::new("Library").child(places))
+            .child(SidebarGroup::new("Workspaces").child(rows))
+    }
+
+    fn settings_page(&self, cx: &mut Context<Self>) -> Div {
+        let entity = cx.entity();
+        let switch = |on: bool, set: fn(&mut Self, bool, &mut Context<Self>)| {
+            let entity = entity.clone();
+            SettingField::switch(
+                move |_| on,
+                move |value, cx| entity.update(cx, |this, cx| set(this, value, cx)),
+            )
+        };
+        let close_to_tray = self.live.read(cx).close_to_tray();
+        let light = self.live.read(cx).light();
+        let library = SettingGroup::new()
+            .title("Library")
+            .item(
+                SettingItem::new(
+                    "Hide temporary and subagent sessions",
+                    switch(self.hide_noise, |this, on, cx| {
+                        this.hide_noise = on;
+                        this.refilter();
                         cx.notify();
                     }),
                 )
-                .into_any_element(),
-            ),
-            self.status.clone(),
-            self.busy,
-            meta,
-            None,
+                .description("Sessions under /tmp and nested sessions."),
+            )
+            .item(
+                SettingItem::new(
+                    "Hide missing workspaces",
+                    switch(self.hide_missing_workspaces, Self::set_hide_missing),
+                )
+                .description(
+                    "Workspace folders that are no longer on disk. Sessions with no folder stay listed.",
+                ),
+            );
+        let app = SettingGroup::new()
+            .title("Window")
+            .item(
+                SettingItem::new(
+                    "Close to tray",
+                    switch(close_to_tray, |this, on, cx| {
+                        this.live
+                            .update(cx, |live, cx| live.set_close_to_tray(on, cx));
+                        cx.notify();
+                    }),
+                )
+                .description(
+                    "The red button and Cmd+W put the window away and the menu bar keeps watching. Cmd+Q still quits.",
+                ),
+            )
+            .item(SettingItem::new(
+                "Light appearance",
+                switch(light, Self::set_light),
+            ));
+
+        let busy = self.busy;
+        let ready = self.update_ready;
+        let update_entity = entity.clone();
+        let status = if busy && self.status.contains("Install") {
+            "Installing update…".to_string()
+        } else if busy && self.status.contains("Check") {
+            "Checking for updates…".to_string()
+        } else if self.update_text.is_empty() {
+            "Check whether promptscope is up to date.".to_string()
+        } else {
+            self.update_text.clone()
+        };
+        let update = SettingGroup::new().title("Update").item(
+            SettingItem::new(
+                "promptscope",
+                SettingField::render(move |_, _, _| {
+                    let entity = update_entity.clone();
+                    Button::new("update")
+                        .small()
+                        .outline()
+                        .label(if ready {
+                            "Install update"
+                        } else {
+                            "Check for updates"
+                        })
+                        .loading(busy)
+                        .on_click(move |_, window, cx| {
+                            entity.update(cx, |this, cx| {
+                                if ready {
+                                    this.install_update(window, cx);
+                                } else {
+                                    this.check_update(cx);
+                                }
+                            });
+                        })
+                }),
+            )
+            .description(status),
         );
-        div().size_full().child(chrome).child(toasts)
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .track_focus(&self.settings_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.settings_open = false;
+                    cx.notify();
+                }
+            }))
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .px_4()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Button::new("settings-back")
+                            .small()
+                            .ghost()
+                            .icon(IconName::ArrowLeft)
+                            .tooltip("Close settings")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_open = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().font_semibold().child("Settings")),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    Settings::new("settings")
+                        .searchable(false)
+                        .sidebar_width(px(160.))
+                        .page(
+                            SettingPage::new("General")
+                                .group(library)
+                                .group(app)
+                                .group(update),
+                        ),
+                ),
+            )
+    }
+}
+
+impl Render for PromptscopeWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "devtools")]
+        let _clock = perf::clock();
+        let viewport = f32::from(window.viewport_size().width);
+        let side = Self::sidebar_width(viewport);
+        self.content_width = viewport - side;
+        self.narrow = self.content_width < NARROW_BELOW;
+        self.sync_widgets(window, cx);
+
+        let main = if self.settings_open {
+            self.settings_page(cx).into_any_element()
+        } else if self.busy && self.sessions.is_empty() {
+            views::loading("Scanning library…", 8).into_any_element()
+        } else if self.replay_open {
+            div()
+                .id("replay-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .p_4()
+                .child(replay::view(self, cx))
+                .into_any_element()
+        } else {
+            views::page(self, &self.derived.source_counts, cx)
+        };
+        let meta = format!(
+            "{} on disk · {} shown · cache {}",
+            self.sessions.len(),
+            self.shown.len(),
+            self.digests.len()
+        );
+        let status = StatusBar::new()
+            .left(
+                h_flex()
+                    .gap_2()
+                    .when(self.busy, |row| row.child(Spinner::new().xsmall()))
+                    .child(self.status.clone()),
+            )
+            .right(meta);
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .font_family(cx.theme().font_family.clone())
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(self.sidebar(side, cx))
+                    .child(div().flex_1().min_w_0().min_h_0().child(main)),
+            )
+            .child(status)
     }
 }
 
@@ -1669,1063 +1951,8 @@ fn trail_from(value: &Value) -> Vec<Trail> {
         .collect()
 }
 
-// ---------------------------------------------------------------- trajectory
-
-/// Tabs of the trajectory view: id, label.
-pub(crate) const TRAIL_TABS: [(&str, &str); 5] = [
-    ("conversation", "Conversation"),
-    ("timeline", "Timeline"),
-    ("context", "Context"),
-    ("tools", "Tool time"),
-    ("events", "Events"),
-];
-
-/// Spans the profiler draws at once. Past this the longest and the failed
-/// stay, and zooming in brings the rest back.
-const SPAN_CAP: usize = 900;
-
-/// Points on the context chart. A bucket keeps its peak so a spike survives.
-const POINTS: usize = 240;
-
-fn kind_tone(kind: &str) -> Tone {
-    match kind {
-        "user" => Tone::Accent,
-        "assistant" => Tone::Success,
-        "tool" | "job" => Tone::Warning,
-        "subagent" => Tone::Info,
-        "compaction" | "error" | "retry" => Tone::Danger,
-        "approval" => Tone::Accent,
-        _ => Tone::Neutral,
-    }
-}
-
-/// The profiler's track for an event: what the model did, the tool calls it
-/// made, background jobs that outlive a call, and what happened to the session.
-fn lane(kind: &str) -> usize {
-    match kind {
-        "user" | "reasoning" | "assistant" => 0,
-        "tool" | "subagent" | "approval" => 1,
-        "job" => 2,
-        _ => 3,
-    }
-}
-
-/// A tool's name without its argument: `read_file · /a/b` is `read_file`.
-fn tool_key(label: &str) -> &str {
-    if label.starts_with("mcp · ") {
-        return label;
-    }
-    label.split(" · ").next().unwrap_or(label)
-}
-
-/// The name that colors a span: the same tool keeps the same color.
-fn span_name(entry: &Trail) -> String {
-    match entry.kind.as_str() {
-        "tool" | "subagent" => tool_key(&entry.label).to_string(),
-        other => other.to_string(),
-    }
-}
-
-/// Milliseconds as a person reads them.
-pub(crate) fn took(ms: i64) -> String {
-    let ms = ms.max(0);
-    if ms < 1_000 {
-        format!("{ms} ms")
-    } else if ms < 60_000 {
-        format!("{:.1} s", ms as f64 / 1000.0)
-    } else if ms < 3_600_000 {
-        format!("{}m {:02}s", ms / 60_000, ms / 1000 % 60)
-    } else {
-        format!("{}h {:02}m", ms / 3_600_000, ms / 60_000 % 60)
-    }
-}
-
-/// A count on a chart axis: `850`, `12.4k`.
-pub(crate) fn count(value: f64) -> String {
-    if value < 1_000.0 {
-        format!("{value:.0}")
-    } else if value < 1_000_000.0 {
-        format!("{:.1}k", value / 1000.0)
-    } else {
-        let millions = value / 1_000_000.0;
-        if (millions - millions.round()).abs() < 0.05 {
-            format!("{millions:.0}M")
-        } else {
-            format!("{millions:.1}M")
-        }
-    }
-}
-
-/// Wall-clock origin of the session: the first event that has a clock.
-pub(crate) fn origin(entries: &[Trail]) -> i64 {
-    entries
-        .iter()
-        .filter_map(|entry| entry.at)
-        .min()
-        .unwrap_or(0)
-}
-
-/// Silence longer than this between two events is an idle gap: the user went away.
-const IDLE_GAP_MS: i64 = 60_000;
-
-/// What an idle gap shrinks to on the timeline.
-const IDLE_KEPT_MS: i64 = 3_000;
-
-/// Each event's place on the timeline, in ms from the first event, with idle
-/// gaps shortened so hours of waiting do not flatten the work. Also returns
-/// how much time was cut.
-fn squeezed(entries: &[Trail], ids: &[usize], start: i64) -> (HashMap<usize, i64>, i64) {
-    let mut order: Vec<usize> = ids
-        .iter()
-        .copied()
-        .filter(|&i| entries[i].at.is_some())
-        .collect();
-    order.sort_by_key(|&i| (entries[i].at.unwrap_or(0), i));
-    let mut places = HashMap::new();
-    let (mut cut, mut busy_until) = (0_i64, i64::MIN);
-    for index in order {
-        let at = entries[index].at.unwrap_or(start);
-        if busy_until != i64::MIN && at - busy_until > IDLE_GAP_MS {
-            cut += at - busy_until - IDLE_KEPT_MS;
-        }
-        places.insert(index, at - start - cut);
-        busy_until = busy_until.max(at + entries[index].duration_ms.unwrap_or(0));
-    }
-    (places, cut)
-}
-
-/// Events in the chosen turn, in log order.
-fn scope_ids(window: &PromptscopeWindow) -> Vec<usize> {
-    window
-        .trajectory
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| window.trail_turn.is_none_or(|turn| entry.turn == turn))
-        .map(|(index, _)| index)
-        .collect()
-}
-
-/// The scope after the kind chips and the failures switch.
-fn visible_ids(window: &PromptscopeWindow, scope: &[usize]) -> Vec<usize> {
-    scope
-        .iter()
-        .copied()
-        .filter(|&index| {
-            let entry = &window.trajectory[index];
-            !window.trail_hidden.contains(&entry.kind)
-                && (!window.trail_failed_only || entry.failed)
-        })
-        .collect()
-}
-
-/// The trajectory view: a one-line summary, the tab bar with its filter
-/// toggle, the filters when open, then the tab's panel.
-fn charts(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> gpui::Div {
-    let entries = &window.trajectory;
-    let body = v_stack().w_full().gap_2();
-    if entries.is_empty() {
-        return body
-            .child(ui::heading("Conversation"))
-            .child(awareness(
-                "This log recorded no events, so there is no conversation or timeline to show. The prompt breakdown below still applies.",
-            ));
-    }
-    let scope = scope_ids(window);
-    let visible = visible_ids(window, &scope);
-    let panel = match window.trail_tab.as_ref() {
-        "context" => context_tab(window, &scope),
-        "tools" => tools_tab(window, &visible),
-        "events" => events_tab(window, &visible),
-        "timeline" => timeline_tab(window, &visible, cx),
-        _ => convo::conversation(window, &visible, cx),
-    };
-    let mut out = v_stack()
-        .w_full()
-        .min_w_0()
-        .gap_3()
-        .child(summary(window, &scope))
-        .child(convo::tab_row("trail-tabs", window, cx));
-    if window.filters_open {
-        out = out.child(controls(window, visible.len(), cx));
-    }
-    body.child(out.child(panel))
-}
-
-/// How the session went, on one line.
-fn summary(window: &PromptscopeWindow, scope: &[usize]) -> gpui::Div {
-    let entries: Vec<&Trail> = scope
-        .iter()
-        .map(|&index| &window.trajectory[index])
-        .collect();
-    let tools: Vec<&&Trail> = entries
-        .iter()
-        .filter(|entry| matches!(entry.kind.as_str(), "tool" | "subagent"))
-        .collect();
-    let timed: Vec<i64> = tools.iter().filter_map(|entry| entry.duration_ms).collect();
-    let slowest = tools
-        .iter()
-        .filter(|entry| entry.duration_ms.is_some())
-        .max_by_key(|entry| entry.duration_ms.unwrap_or(0));
-    let failed = entries.iter().filter(|entry| entry.failed).count();
-    let compactions = entries
-        .iter()
-        .filter(|entry| entry.kind == "compaction")
-        .count();
-    let peak = entries
-        .iter()
-        .filter_map(|entry| entry.tokens)
-        .max()
-        .unwrap_or(0);
-    let turns = window.trajectory.iter().map(|entry| entry.turn).max();
-    let mut items = vec![(
-        ui::grouped(entries.len() as i64),
-        match (turns, window.trail_turn) {
-            (Some(turns), None) if turns > 0 => {
-                format!("events in {}", ui::plural(turns as usize, "turn"))
-            }
-            (_, Some(turn)) => format!("events in turn {turn}"),
-            _ => "events".to_string(),
-        },
-    )];
-    items.push((
-        ui::grouped(tools.len() as i64),
-        match (timed.is_empty(), slowest) {
-            (false, Some(entry)) => format!(
-                "tool calls (avg {}, slowest {})",
-                took(timed.iter().sum::<i64>() / timed.len() as i64),
-                took(entry.duration_ms.unwrap_or(0)),
-            ),
-            _ => "tool calls".to_string(),
-        },
-    ));
-    items.push((ui::grouped(failed as i64), "failed".to_string()));
-    if compactions > 0 {
-        items.push((ui::grouped(compactions as i64), "compactions".to_string()));
-    }
-    if peak > 0 {
-        items.push((count(peak as f64), "peak prompt tokens".to_string()));
-    }
-    ui::stat_line(items)
-}
-
-/// Turn picker, kind toggles, failures switch.
-fn controls(
-    window: &PromptscopeWindow,
-    shown: usize,
-    cx: &mut Context<PromptscopeWindow>,
-) -> gpui::Div {
-    let palette = theme();
-    let entries = &window.trajectory;
-    let mut turns: Vec<(i64, String)> = Vec::new();
-    for entry in entries.iter().filter(|entry| entry.kind == "user") {
-        if turns.last().is_none_or(|(turn, _)| *turn != entry.turn) {
-            turns.push((entry.turn, entry.label.clone()));
-        }
-    }
-    let mut choices = vec![Choice::new("all", "All turns")];
-    choices.extend(turns.iter().map(|(turn, label)| {
-        Choice::new(
-            turn.to_string(),
-            format!("Turn {turn} · {}", ui::clip(&ui::plain(label), 48)),
-        )
-    }));
-
-    let mut kinds: Vec<(String, usize)> = Vec::new();
-    for entry in entries {
-        match kinds.iter_mut().find(|(kind, _)| *kind == entry.kind) {
-            Some((_, count)) => *count += 1,
-            None => kinds.push((entry.kind.clone(), 1)),
-        }
-    }
-    let (turn_entity, switch_entity) = (cx.entity().clone(), cx.entity().clone());
-    let toggles = kinds.iter().map(|(kind, n)| {
-        let off = window.trail_hidden.contains(kind);
-        let kind = kind.clone();
-        div()
-            .id(SharedString::from(format!("kind-{kind}")))
-            .role(gpui::Role::Switch)
-            .aria_label(SharedString::from(format!(
-                "{} events, {}",
-                convo::kind_label(&kind),
-                if off { "hidden" } else { "shown" }
-            )))
-            .h(px(24.))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_1()
-            .rounded_md()
-            .border_1()
-            .border_color(if off {
-                gpui::transparent_black()
-            } else {
-                gpui::Hsla::from(palette.border)
-            })
-            .text_xs()
-            .text_color(if off { palette.muted } else { palette.text })
-            .when(off, |chip| chip.opacity(0.6))
-            .cursor_pointer()
-            .hover(|style| style.bg(theme().hover))
-            .on_click({
-                let kind = kind.clone();
-                cx.listener(move |this, _, _, cx| {
-                    if !this.trail_hidden.remove(&kind) {
-                        this.trail_hidden.insert(kind.clone());
-                    }
-                    this.trail_range = None;
-                    cx.notify();
-                })
-            })
-            .child(format!("{} {n}", convo::kind_label(&kind)))
-    });
-    v_stack()
-        .w_full()
-        .gap_2()
-        .p_2()
-        .rounded_md()
-        .bg(palette.panel)
-        .child(
-            h_stack()
-                .flex_wrap()
-                .items_center()
-                .gap_3()
-                .child(
-                    Select::new("trail-turn", choices)
-                        .selected(
-                            window
-                                .trail_turn
-                                .map_or("all".to_string(), |turn| turn.to_string()),
-                        )
-                        .on_change(move |value, _, cx| {
-                            let turn = value.parse::<i64>().ok();
-                            turn_entity.update(cx, |this, cx| {
-                                this.trail_turn = turn;
-                                this.trail_range = None;
-                                this.trail_selected = None;
-                                cx.notify();
-                            });
-                        }),
-                )
-                .child(
-                    Switch::new("trail-failed-only", window.trail_failed_only)
-                        .label("Failures only")
-                        .on_change(move |on, _, cx| {
-                            switch_entity.update(cx, |this, cx| {
-                                this.trail_failed_only = on;
-                                this.trail_range = None;
-                                cx.notify();
-                            });
-                        }),
-                ),
-        )
-        .child(div().flex().flex_wrap().gap_1().children(toggles))
-        .child(ui::note(format!(
-            "Showing {} of {}. Press a type to hide or show it.",
-            ui::grouped(shown as i64),
-            ui::plural(entries.len(), "event")
-        )))
-}
-
-/// Work over time on three tracks. The wheel zooms, a sideways wheel pans, a
-/// press on a bar opens its details below.
-fn timeline_tab(
-    window: &PromptscopeWindow,
-    visible: &[usize],
-    cx: &mut Context<PromptscopeWindow>,
-) -> gpui::Div {
-    let entries = &window.trajectory;
-    let start = origin(entries);
-    let timed: Vec<usize> = visible
-        .iter()
-        .copied()
-        .filter(|&index| entries[index].at.is_some())
-        .collect();
-    let body = v_stack().w_full().gap_2();
-    if timed.is_empty() {
-        return body.child(awareness(if visible.is_empty() {
-            "No event matches the filters."
-        } else {
-            "This log has no clock, so there is no timeline. The Events tab lists the order."
-        }));
-    }
-    let (places, cut) = squeezed(entries, &timed, start);
-    let offset = |index: usize| places.get(&index).copied().unwrap_or(0);
-    let low = timed.iter().map(|&index| offset(index)).min().unwrap_or(0) as f64;
-    let high = timed
-        .iter()
-        .map(|&index| offset(index) + entries[index].duration_ms.unwrap_or(0))
-        .max()
-        .unwrap_or(0) as f64;
-    let pad = ((high - low) * 0.01).max(50.0);
-    let range = window.trail_range.unwrap_or((low - pad, high + pad));
-    let narrow = ((range.1 - range.0) / 600.0).max(1.0);
-
-    let mut candidates: Vec<usize> = timed
-        .iter()
-        .copied()
-        .filter(|&index| {
-            let begin = offset(index) as f64;
-            let end = begin + entries[index].duration_ms.unwrap_or(0) as f64;
-            end >= range.0 && begin <= range.1
-        })
-        .collect();
-    let in_view = candidates.len();
-    if in_view > SPAN_CAP {
-        candidates.sort_by_key(|&index| {
-            std::cmp::Reverse(if entries[index].failed {
-                i64::MAX
-            } else {
-                entries[index].duration_ms.unwrap_or(0)
-            })
-        });
-        candidates.truncate(SPAN_CAP);
-        candidates.sort_unstable();
-    }
-    let spans: Vec<Span> = candidates
-        .iter()
-        .map(|&index| {
-            let entry = &entries[index];
-            let begin = offset(index) as f64;
-            Span {
-                track: lane(&entry.kind),
-                name: span_name(entry).into(),
-                start: begin,
-                end: begin + (entry.duration_ms.unwrap_or(0) as f64).max(narrow),
-            }
-        })
-        .collect();
-    let picked = window
-        .trail_selected
-        .and_then(|selected| candidates.iter().position(|&index| index == selected));
-
-    let (range_entity, pick_entity) = (cx.entity().clone(), cx.entity().clone());
-    let map = candidates.clone();
-    let mut profiler = TimelineProfiler::new(
-        "trail-profiler",
-        ["Model", "Tools", "Background", "Session"],
-        Rc::new(spans),
-        range,
-    )
-    .on_range(move |next, _, cx| {
-        range_entity.update(cx, |this, cx| {
-            this.trail_range = Some(next);
-            cx.notify();
-        });
-    })
-    .on_select(move |ix, _, cx| {
-        let entry = map.get(ix).copied();
-        pick_entity.update(cx, |this, cx| {
-            this.trail_selected = entry;
-            cx.notify();
-        });
-    });
-    if let Some(picked) = picked {
-        profiler = profiler.selected(picked);
-    }
-
-    let mut note = if in_view > SPAN_CAP {
-        format!("Showing the {SPAN_CAP} longest of {in_view} events in view. Zoom in for the rest.")
-    } else {
-        "Wheel zooms · sideways wheel pans · press a bar for details".to_string()
-    };
-    if cut > 0 {
-        note.push_str(&format!(
-            " · idle gaps over {} are shortened; {} of waiting left out",
-            took(IDLE_GAP_MS),
-            took(cut)
-        ));
-    }
-    let mut hint = div()
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .child(div().flex_1().min_w(px(220.)).child(awareness(note)));
-    if window.trail_range.is_some() {
-        let entity = cx.entity().clone();
-        hint = hint.child(quiet_button(
-            "trail-reset-zoom",
-            "refresh",
-            "Reset zoom",
-            move |_, _, cx| {
-                entity.update(cx, |this, cx| {
-                    this.trail_range = None;
-                    cx.notify();
-                });
-            },
-        ));
-    }
-    let mut out = body.child(hint).child(profiler);
-    if let Some(entry) = window.trail_selected.and_then(|index| entries.get(index)) {
-        out = out.child(entry_details(entry, start));
-    }
-    out
-}
-
-/// One event, in full.
-fn entry_details(entry: &Trail, start: i64) -> impl IntoElement {
-    let mut list = DescriptionList::new()
-        .text("Kind", convo::kind_label(&entry.kind))
-        .text("What", entry.label.clone())
-        .text("Turn", entry.turn.to_string());
-    if let Some(at) = entry.at {
-        list = list.text("Started", format!("+{}", took(at - start)));
-    }
-    if let Some(ms) = entry.duration_ms {
-        list = list.text("Took", took(ms));
-    }
-    if entry.bytes > 0 {
-        list = list.text("Size", format!("{} est. tokens", ui::tokens(entry.bytes)));
-    }
-    if let Some(prompt) = entry.tokens {
-        list = list.text("Prompt then", format!("{} tokens", count(prompt as f64)));
-    }
-    if entry.failed {
-        list = list.text("Result", "failed");
-    }
-    list.lined()
-}
-
-/// How big the prompt was along the session, with each compaction marked.
-fn context_tab(window: &PromptscopeWindow, scope: &[usize]) -> gpui::Div {
-    let entries = &window.trajectory;
-    let start = origin(entries);
-    let points: Vec<(usize, i64)> = scope
-        .iter()
-        .filter_map(|&index| entries[index].tokens.map(|tokens| (index, tokens)))
-        .collect();
-    let body = v_stack().w_full().gap_2();
-    if points.len() < 3 {
-        return body.child(awareness(
-            "This log records too few prompt sizes to chart. Grok, Pi, OMP, Devin and DSH record them.",
-        ));
-    }
-    let stride = points.len().div_ceil(POINTS);
-    let mut labels: Vec<String> = Vec::new();
-    let mut values: Vec<f64> = Vec::new();
-    for (bucket, chunk) in points.chunks(stride).enumerate() {
-        let peak = chunk.iter().map(|(_, tokens)| *tokens).max().unwrap_or(0);
-        let last = chunk.last().map(|(index, _)| *index).unwrap_or(0);
-        labels.push(match entries[last].at {
-            Some(at) => format!("+{}", took(at - start)),
-            None => format!("#{bucket}"),
-        });
-        values.push(peak as f64);
-    }
-    let mut chart = AreaChart::new("trail-context", labels.clone())
-        .series(Series::new("Prompt tokens", values))
-        .format(count)
-        .zoom()
-        .w_full();
-    let mut noted = HashSet::new();
-    for &index in scope {
-        if entries[index].kind != "compaction" {
-            continue;
-        }
-        let at = points.partition_point(|(point, _)| *point < index);
-        let bucket = (at / stride).min(labels.len() - 1);
-        if noted.insert(bucket) {
-            chart = chart.note(bucket, "compaction");
-        }
-    }
-    let peak = points.iter().map(|(_, tokens)| *tokens).max().unwrap_or(0);
-    body.child(awareness(format!(
-        "Prompt tokens the provider recorded per request · peak {} · drag to zoom",
-        count(peak as f64)
-    )))
-    .child(chart)
-}
-
-/// Where the tool time went: one row per tool.
-fn tools_tab(window: &PromptscopeWindow, visible: &[usize]) -> gpui::Div {
-    #[derive(Default)]
-    struct Total {
-        calls: i64,
-        failed: i64,
-        millis: i64,
-        slowest: i64,
-        bytes: i64,
-    }
-    let mut totals: Vec<(String, Total)> = Vec::new();
-    for &index in visible {
-        let entry = &window.trajectory[index];
-        let name = match entry.kind.as_str() {
-            // A background job is the bash call that started it, so counting both doubles the time.
-            "tool" | "subagent" => tool_key(&entry.label).to_string(),
-            _ => continue,
-        };
-        let at = match totals.iter().position(|(known, _)| *known == name) {
-            Some(at) => at,
-            None => {
-                totals.push((name, Total::default()));
-                totals.len() - 1
-            }
-        };
-        let total = &mut totals[at].1;
-        total.calls += 1;
-        total.failed += entry.failed as i64;
-        total.millis += entry.duration_ms.unwrap_or(0);
-        total.slowest = total.slowest.max(entry.duration_ms.unwrap_or(0));
-        total.bytes += entry.bytes;
-    }
-    let body = v_stack().w_full().gap_2();
-    if totals.is_empty() {
-        return body.child(awareness("No tool call matches the filters."));
-    }
-    totals.sort_by_key(|(_, total)| std::cmp::Reverse((total.millis, total.calls)));
-    let rows: Vec<Row> = totals
-        .iter()
-        .map(|(name, total)| {
-            let label = if total.failed > 0 {
-                format!("{name} · {} failed", total.failed)
-            } else {
-                name.clone()
-            };
-            Row::new(
-                format!("tool-{name}"),
-                [
-                    Cell::Text(label.into()),
-                    Cell::Number(total.calls as f64),
-                    Cell::Duration((total.millis / 1000) as u64),
-                    if total.slowest > 0 {
-                        Cell::Number(total.slowest as f64)
-                    } else {
-                        Cell::Empty
-                    },
-                ],
-            )
-        })
-        .collect();
-    let columns = [
-        Column::new("tool", "Tool"),
-        narrow(Column::new("calls", "Calls").end(), 4.0),
-        narrow(Column::new("total", "Total").end(), 5.5),
-        narrow(Column::new("slowest", "Slowest (ms)").end(), 6.5),
-    ];
-    body.child(
-        div().w_full().child(
-            DataTable::new("trail-tools-table", columns)
-                .rows(rows)
-                .density(Density::Compact),
-        ),
-    )
-}
-
-/// Every event, grouped by turn. Ely's table sorts on a header, folds a turn on
-/// a press, and draws only the rows in view, so a long session stays quick.
-fn events_tab(window: &PromptscopeWindow, visible: &[usize]) -> gpui::Div {
-    let entries = &window.trajectory;
-    let start = origin(entries);
-    let body = v_stack().w_full().gap_2();
-    if visible.is_empty() {
-        return body.child(awareness("No event matches the filters."));
-    }
-    let rows: Vec<Row> = visible
-        .iter()
-        .map(|&index| {
-            let entry = &entries[index];
-            Row::new(
-                format!("ev-{index}"),
-                [
-                    Cell::Text(format!("Turn {}", entry.turn).into()),
-                    entry.at.map_or(Cell::Empty, |at| {
-                        Cell::Duration(((at - start).max(0) / 1000) as u64)
-                    }),
-                    Cell::Tag(
-                        entry.kind.to_uppercase().into(),
-                        if entry.failed {
-                            Tone::Danger
-                        } else {
-                            kind_tone(&entry.kind)
-                        },
-                    ),
-                    entry
-                        .duration_ms
-                        .map_or(Cell::Empty, |ms| Cell::Number(ms as f64)),
-                    Cell::Text(
-                        if matches!(entry.kind.as_str(), "tool" | "subagent" | "job") {
-                            entry.label.clone()
-                        } else {
-                            ui::plain(&entry.label)
-                        }
-                        .into(),
-                    ),
-                ],
-            )
-        })
-        .collect();
-    // The turn column is the group key and is hidden: each group names its turn.
-    let columns = [
-        Column::new("turn", "Turn").unsorted(),
-        narrow(Column::new("start", "Start").end(), 3.75),
-        narrow(Column::new("kind", "Kind"), 6.5),
-        narrow(Column::new("time", "ms").end(), 4.5),
-        Column::new("message", "Message"),
-    ];
-    body.child(
-        div().h(px(480.)).w_full().child(
-            DataTable::new("ledger", columns)
-                .rows(rows)
-                .hidden(["turn"])
-                .group_by("turn")
-                .virtualized()
-                .density(Density::Compact)
-                .size_full(),
-        ),
-    )
-}
-
-// ------------------------------------------------------------------- prompt
-
-/// Tabs of the prompt view: id, label.
-const PROMPT_TABS: [(&str, &str); 5] = [
-    ("standing", "Standing"),
-    ("skills", "Skills"),
-    ("mcp", "MCP"),
-    ("tools", "Tool cost"),
-    ("notes", "Notes"),
-];
-
-/// Pane width under which list and detail take turns: the workspace page's two
-/// 320 panes and the divider between them.
-const NARROW_BELOW: f32 = 648.;
-
-/// Whether the page is too narrow for every fixed column beside a name.
-fn tight() -> bool {
-    ns_ui::body_width() < 640.
-}
-
-/// A number or tag column: fixed, so the name column beside it takes the rest.
-fn narrow(column: Column, rems: f32) -> Column {
-    column.width(gpui::rems(rems))
-}
-
-fn tone_of_status(status: &str) -> Tone {
-    match status {
-        "connected" | "listed" => Tone::Success,
-        "schema" => Tone::Info,
-        "auth" => Tone::Warning,
-        "failed" => Tone::Danger,
-        _ => Tone::Neutral,
-    }
-}
-
-/// What the session's prompt is made of, in tables that sort.
-fn prompt_section(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> gpui::Div {
-    let analysis = &window.analysis;
-    let body = v_stack().w_full().min_w_0().gap_3().pt_2();
-    if analysis.standing.is_empty()
-        && analysis.skills.is_empty()
-        && analysis.mcp.is_empty()
-        && analysis.tools.is_empty()
-        && analysis.notes.is_empty()
-    {
-        return body;
-    }
-    let total: i64 = analysis.standing.iter().map(|(_, bytes)| *bytes).sum();
-    let mut line = Vec::new();
-    if total > 0 {
-        line.push(format!(
-            "Standing prompt: {} est. tokens (bytes ÷ 4) sent with every request",
-            ui::tokens(total)
-        ));
-    }
-    match (
-        analysis.prompt_tokens.filter(|n| *n > 0),
-        analysis.context_window,
-    ) {
-        (Some(input), Some(size)) => line.push(format!(
-            "last request {} of {} tokens ({:.0}% of the window)",
-            count(input as f64),
-            count(size as f64),
-            input as f64 / size as f64 * 100.0
-        )),
-        (Some(input), None) => line.push(format!("last request {} tokens", count(input as f64))),
-        (None, Some(size)) => line.push(format!("{} token window", count(size as f64))),
-        (None, None) => {}
-    }
-    let entity = cx.entity().clone();
-    let panel = match window.prompt_tab.as_ref() {
-        "skills" => skills_table(analysis),
-        "mcp" => mcp_table(analysis),
-        "tools" => tool_cost_table(analysis),
-        "notes" => notes_list(analysis),
-        _ => standing_table(analysis, total),
-    };
-    let tabs = Tabs::new(
-        "prompt-tabs",
-        PROMPT_TABS.iter().map(|(id, label)| {
-            let n = match *id {
-                "skills" => analysis.skills.len(),
-                "mcp" => analysis.mcp.len(),
-                "tools" => analysis.tools.len(),
-                "notes" => analysis.notes.len(),
-                _ => analysis.standing.len(),
-            };
-            Choice::new(*id, format!("{label} {n}"))
-        }),
-        window.prompt_tab.clone(),
-    )
-    .panel(panel)
-    .on_change(move |value, _, cx| {
-        let value = value.clone();
-        entity.update(cx, |this, cx| {
-            this.prompt_tab = value;
-            cx.notify();
-        });
-    });
-    body.child(ui::heading("Prompt breakdown"))
-        .child(ui::note(line.join(" · ")))
-        .child(tabs)
-}
-
-fn standing_table(analysis: &Analysis, total: i64) -> gpui::Div {
-    let body = v_stack().w_full().gap_2();
-    if analysis.standing.is_empty() {
-        return body.child(awareness("This log records no standing prompt."));
-    }
-    let rows: Vec<Row> = analysis
-        .standing
-        .iter()
-        .enumerate()
-        .map(|(index, (label, bytes))| {
-            Row::new(
-                format!("stand-{index}"),
-                [
-                    Cell::Text(label.clone().into()),
-                    Cell::Number((bytes / 4) as f64),
-                    Cell::Progress(*bytes as f32 / total.max(1) as f32),
-                ],
-            )
-        })
-        .collect();
-    let columns = [
-        Column::new("part", "Part"),
-        narrow(Column::new("tokens", "Est. tokens").end().prefix("~"), 6.0),
-        narrow(
-            Column::new("share", "Share"),
-            if tight() { 5.0 } else { 12.0 },
-        ),
-    ];
-    body.child(
-        div().w_full().child(
-            DataTable::new("prompt-standing", columns)
-                .rows(rows)
-                .density(Density::Compact),
-        ),
-    )
-}
-
-fn skills_table(analysis: &Analysis) -> gpui::Div {
-    let body = v_stack().w_full().gap_2();
-    if analysis.skills.is_empty() {
-        return body.child(awareness("No skill catalog in this log."));
-    }
-    // DSH records no SKILL.md path, so it cannot say what was opened. A log that can
-    // gives either a file size or a read count for some skill.
-    let tracked = analysis
-        .skills
-        .iter()
-        .any(|skill| skill.disk.is_some() || skill.reads > 0);
-    let unread = analysis
-        .skills
-        .iter()
-        .filter(|skill| skill.reads == 0)
-        .count();
-    let rows: Vec<Row> = analysis
-        .skills
-        .iter()
-        .enumerate()
-        .map(|(index, skill)| {
-            let mut cells = vec![
-                Cell::Text(skill.name.clone().into()),
-                Cell::Number((skill.catalog / 4) as f64),
-            ];
-            if tracked {
-                cells.push(Cell::Number(skill.reads as f64));
-                if !tight() {
-                    cells.push(skill.disk.map_or(Cell::Text("—".into()), |bytes| {
-                        Cell::Number((bytes / 4) as f64)
-                    }));
-                }
-            }
-            Row::new(format!("skill-{index}"), cells)
-        })
-        .collect();
-    let mut columns = vec![
-        Column::new("skill", "Skill"),
-        narrow(
-            Column::new("catalog", "Est. tokens in prompt")
-                .end()
-                .prefix("~"),
-            6.0,
-        ),
-    ];
-    if tracked {
-        columns.push(narrow(Column::new("reads", "Opened").end(), 5.0));
-        if !tight() {
-            columns.push(narrow(
-                Column::new("disk", "SKILL.md size").end().prefix("~"),
-                5.0,
-            ));
-        }
-    }
-    let caption = if tracked {
-        format!(
-            "{} listed · {unread} never opened. \"In prompt\" is the catalog line every request carries; \"File\" is the whole SKILL.md.",
-            analysis.skills.len()
-        )
-    } else {
-        format!(
-            "{} listed. \"In prompt\" is the catalog line every request carries. This log does not record which skills were opened.",
-            analysis.skills.len()
-        )
-    };
-    body.child(awareness(caption)).child(
-        div().w_full().child(
-            DataTable::new("prompt-skills", columns)
-                .rows(rows)
-                .density(Density::Compact),
-        ),
-    )
-}
-
-fn mcp_table(analysis: &Analysis) -> gpui::Div {
-    let body = v_stack().w_full().gap_2();
-    if analysis.mcp.is_empty() {
-        return body.child(awareness("No MCP servers in this log."));
-    }
-    let rows: Vec<Row> = analysis
-        .mcp
-        .iter()
-        .enumerate()
-        .map(|(index, server)| {
-            Row::new(
-                format!("mcp-{index}"),
-                if tight() {
-                    vec![
-                        Cell::Text(server.name.clone().into()),
-                        Cell::Tag(server.status.clone().into(), tone_of_status(&server.status)),
-                        Cell::Number((server.catalog / 4) as f64),
-                    ]
-                } else {
-                    vec![
-                        Cell::Text(server.name.clone().into()),
-                        Cell::Tag(server.status.clone().into(), tone_of_status(&server.status)),
-                        server.tools.map_or(Cell::Empty, |n| Cell::Number(n as f64)),
-                        Cell::Number((server.catalog / 4) as f64),
-                    ]
-                },
-            )
-        })
-        .collect();
-    let mut columns = vec![
-        Column::new("server", "Server"),
-        narrow(Column::new("status", "Status"), 6.5),
-    ];
-    if !tight() {
-        columns.push(narrow(Column::new("tools", "Tools").end(), 5.0));
-    }
-    columns.push(narrow(
-        Column::new("catalog", "Est. tokens in prompt")
-            .end()
-            .prefix("~"),
-        6.5,
-    ));
-    body.child(
-        div().w_full().child(
-            DataTable::new("prompt-mcp", columns)
-                .rows(rows)
-                .density(Density::Compact),
-        ),
-    )
-}
-
-/// Every tool by what it costs: its schema rides in every request, its results
-/// ride in the transcript.
-fn tool_cost_table(analysis: &Analysis) -> gpui::Div {
-    let body = v_stack().w_full().gap_2();
-    if analysis.tools.is_empty() {
-        return body.child(awareness("No tool data in this log."));
-    }
-    let rows: Vec<Row> = analysis
-        .tools
-        .iter()
-        .enumerate()
-        .map(|(index, tool)| {
-            Row::new(
-                format!("cost-{index}"),
-                if tight() {
-                    vec![
-                        Cell::Text(tool.name.clone().into()),
-                        Cell::Number((tool.schema / 4) as f64),
-                        Cell::Number((tool.results / 4) as f64),
-                    ]
-                } else {
-                    vec![
-                        Cell::Text(tool.name.clone().into()),
-                        Cell::Number(tool.calls as f64),
-                        Cell::Number((tool.schema / 4) as f64),
-                        Cell::Number((tool.results / 4) as f64),
-                    ]
-                },
-            )
-        })
-        .collect();
-    let mut columns = vec![Column::new("tool", "Tool")];
-    if !tight() {
-        columns.push(narrow(Column::new("calls", "Calls").end(), 5.0));
-    }
-    let (schema, results) = if tight() { (4.5, 4.5) } else { (6.0, 6.5) };
-    columns.push(narrow(
-        Column::new("schema", "Definition").end().prefix("~"),
-        schema,
-    ));
-    columns.push(narrow(
-        Column::new("results", "Results (est. tokens)")
-            .end()
-            .prefix("~"),
-        results,
-    ));
-    body.child(
-        div().w_full().child(
-            DataTable::new("prompt-tools", columns)
-                .rows(rows)
-                .density(Density::Compact),
-        ),
-    )
-}
-
-fn notes_list(analysis: &Analysis) -> gpui::Div {
-    analysis
-        .notes
-        .iter()
-        .fold(v_stack().w_full().gap_1(), |list, note| {
-            list.child(awareness(note.clone()))
-        })
-}
-
-pub(crate) fn pane_header(title: &str, detail: Option<String>) -> gpui::Div {
-    let mut header = div()
-        .h(px(40.))
-        .px_3()
-        .flex()
-        .items_center()
-        .gap_2()
-        .border_b_1()
-        .border_color(theme().border)
-        .text_sm()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(div().w(px(3.)).h(px(16.)).rounded_sm().bg(theme().accent))
-        .child(title.to_string());
-    if let Some(detail) = detail {
-        header = header
-            .child(div().flex_1())
-            .child(div().text_color(theme().muted).child(detail));
-    }
-    header
-}
+/// Below this content width the list and the detail take turns.
+const NARROW_BELOW: f32 = 600.;
 
 /// Sums the standing prompt slices across the shown sessions, costliest
 /// first. Totals are indexed by `STANDING_LABELS` slot, so no pass hashes a
@@ -2845,138 +2072,6 @@ pub(crate) fn tax_of(digests: &Digests, shown: &[usize], skills: bool) -> Vec<Ta
     costliest_first_triples(named_rows(rows))
 }
 
-fn promptscope_settings(
-    window: &PromptscopeWindow,
-    cx: &mut Context<PromptscopeWindow>,
-) -> gpui::Div {
-    let mut body = div().flex().flex_col().gap_2();
-    body = body.child(section_label("Update"));
-    if window.update_text.is_empty() && !window.busy {
-        body = body.child(awareness("Check whether promptscope is up to date."));
-    }
-    if window.busy {
-        let label = if window.status.contains("Install") {
-            "Installing update…"
-        } else if window.status.contains("Check") {
-            "Checking for updates…"
-        } else {
-            "Working…"
-        };
-        body = body.child(working_row("settings-wait", label));
-    }
-    if !window.update_text.is_empty() {
-        body = body.child(text_block(&window.update_text));
-    }
-    body = body.child(update_control(window, cx));
-    body = body.child(section_label("Library"));
-    body = body.child(awareness(
-        "Temporary and subagent sessions are sessions under /tmp and nested sessions. Hide them from the list.",
-    ));
-    let hide = window.hide_noise;
-    body = body.child(quiet_button(
-        "noise",
-        if hide { "eye" } else { "eye-off" },
-        if hide {
-            "Show temporary and subagent"
-        } else {
-            "Hide temporary and subagent"
-        },
-        cx.listener(|this, _, _, cx| {
-            this.hide_noise = !this.hide_noise;
-            this.refilter();
-            cx.notify();
-        }),
-    ));
-    body = body.child(awareness(
-        "Hide workspace folders that are no longer on disk. Sessions with no folder stay listed.",
-    ));
-    let hide_missing = window.hide_missing_workspaces;
-    let live = window.live.clone();
-    body = body.child(
-        div()
-            .id("missing-workspaces-tip")
-            .tooltip(Tooltip::text(
-                "Hide workspace folders that are no longer on disk. Sessions with no folder stay listed.",
-            ))
-            .child(quiet_button(
-                "missing-workspaces",
-                if hide_missing { "eye" } else { "eye-off" },
-                if hide_missing {
-                    "Show missing workspaces"
-                } else {
-                    "Hide missing workspaces"
-                },
-                cx.listener(move |this, _, _, cx| {
-                    this.hide_missing_workspaces = !this.hide_missing_workspaces;
-                    let on = this.hide_missing_workspaces;
-                    live.update(cx, |live, cx| live.set_hide_missing_workspaces(on, cx));
-                    this.release_hidden_place();
-                    this.refilter();
-                    cx.notify();
-                }),
-            )),
-    );
-    body = body.child(section_label("Window"));
-    body = body.child(awareness(
-        "With close to tray on, the red button and Cmd+W put the window away and the menu bar keeps watching sessions. Cmd+Q still quits.",
-    ));
-    let close_to_tray = window.live.read(cx).close_to_tray();
-    let live = window.live.clone();
-    body = body.child(quiet_button(
-        "close-to-tray",
-        if close_to_tray { "eye-off" } else { "eye" },
-        if close_to_tray {
-            "Close to tray: on"
-        } else {
-            "Close to tray: off"
-        },
-        cx.listener(move |_, _, _, cx| {
-            live.update(cx, |live, cx| live.set_close_to_tray(!close_to_tray, cx));
-        }),
-    ));
-    body
-}
-
-/// When a new version exists the button becomes Install and asks first.
-fn update_control(
-    window: &PromptscopeWindow,
-    cx: &mut Context<PromptscopeWindow>,
-) -> gpui::AnyElement {
-    if window.update_ready {
-        button(
-            "install-update",
-            "download",
-            "Install update",
-            cx.listener(|this, _, window, cx| this.install_update(window, cx)),
-        )
-        .into_any_element()
-    } else {
-        quiet_button(
-            "check-update",
-            "download",
-            "Check for updates",
-            cx.listener(|this, _, _, cx| this.check_update(cx)),
-        )
-        .into_any_element()
-    }
-}
-
-/// Mark drawn before a session's title. One per source id in `AGENTS`;
-/// anything the scanner hasn't named yet falls back to the scope glyph.
-pub(crate) fn agent_mark(source: &str) -> &'static str {
-    match source {
-        "grok" => "agent-grok",
-        "kiro-ide" => "agent-kiro",
-        "kiro-cli" => "agent-kiro-cli",
-        "omp" => "agent-omp",
-        "pi" => "agent-pi",
-        "devin" => "agent-devin",
-        "dsh" => "agent-dsh",
-        "qoder-cli" | "qoder-ide" => "agent-qoder",
-        _ => "scope",
-    }
-}
-
 /// Session counts for the source chips, one pass of their own as the bench
 /// reads it. `Derived::refresh_library` folds these into its single loop.
 #[cfg(test)]
@@ -3037,27 +2132,8 @@ pub(crate) fn shown_bytes(sessions: &[Session], shown: &[usize]) -> u64 {
         .sum()
 }
 
-/// The window header names where you are, never the session: the session title
-/// is the page's own heading. A session shows its workspace path.
-fn editor_title(window: &PromptscopeWindow) -> String {
-    if window.replay_open {
-        return "Replay".into();
-    }
-    let cwd = window
-        .selected
-        .as_ref()
-        .and_then(|id| window.sessions.iter().find(|session| &session.id == id))
-        .map(|session| session.cwd.clone())
-        .or_else(|| window.workspace.clone());
-    match cwd {
-        Some(cwd) if cwd.is_empty() => "(no workspace)".into(),
-        Some(cwd) => ns_ui::display_path(&cwd),
-        None => "Promptscope".into(),
-    }
-}
-
 /// One sidebar workspace row: the folder name, a dim parent hint where names
-/// collide, the session count, and the full path for the tooltip.
+/// collide, and the session count.
 #[derive(PartialEq, Debug)]
 pub(crate) struct WorkspaceRow {
     cwd: String,
@@ -3109,64 +2185,6 @@ fn workspace_rows_from(counts: HashMap<&str, usize>) -> Vec<WorkspaceRow> {
 
 /// A sidebar row for a workspace. The name leads, the parent hint is dim, the
 /// count sits at the right edge, and the tooltip carries the full path.
-fn workspace_row(
-    index: usize,
-    row: &WorkspaceRow,
-    picked: bool,
-    cx: &mut Context<PromptscopeWindow>,
-) -> impl IntoElement {
-    let palette = theme();
-    let cwd = row.cwd.clone();
-    let full = if cwd.is_empty() {
-        "No workspace recorded".to_string()
-    } else {
-        ns_ui::display_path(&cwd)
-    };
-    let title = div()
-        .min_w(px(0.))
-        .flex()
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_color(palette.muted)
-                .child(row.hint.clone()),
-        )
-        .child(div().min_w(px(0.)).truncate().child(row.name.clone()));
-    let item = ListItem::new(
-        SharedString::from(format!("cwd-{index}")),
-        format!("{}{}", row.hint, row.name),
-    )
-    .leading(icon("folder"))
-    .editor(title)
-    .trailing(
-        div()
-            .text_color(palette.muted)
-            .child(ui::grouped(row.count as i64)),
-    )
-    .selected(picked)
-    .on_click(cx.listener(move |this, _, _, cx| {
-        ns_ui::show_detail();
-        this.leave_replay(cx);
-        this.workspace = Some(cwd.clone());
-        this.selected = None;
-        this.ws_view = "sessions".into();
-        this.report.clear();
-        this.clear_trail();
-        this.refilter();
-        cx.notify();
-    }));
-    div()
-        .id(SharedString::from(format!("cwd-tip-{index}")))
-        .w_full()
-        .h(px(36.))
-        .flex()
-        .items_center()
-        .tooltip(Tooltip::text(full))
-        .child(div().flex_1().min_w(px(0.)).child(item))
-}
-
 fn main() {
     ns_ui::use_tint(ns_ui::Tint::Promptscope);
     #[cfg(feature = "devtools")]
@@ -3196,6 +2214,8 @@ const DEV_COMMANDS: &[&str] = &[
     "trail",
     "perf",
     "live",
+    "key",
+    "theme",
     "settings",
     "popover",
     "panel-shot",
@@ -3278,8 +2298,8 @@ fn live_state_value(live: &LiveCenter) -> Value {
 }
 
 #[cfg(feature = "devtools")]
-fn tray_state_value(cx: &gpui::App, live: &LiveCenter) -> Value {
-    let (installed, working, warning, popover_open, main_open) = live.tray_summary(cx);
+fn tray_state_value(live: &LiveCenter) -> Value {
+    let (installed, working, warning, popover_open, main_open) = live.tray_summary();
     json!({
         "installed": installed,
         "working": working,
@@ -3444,7 +2464,16 @@ fn dev_commands() -> Vec<ns_ui::DevCommand> {
             "Read the watcher status and the live sessions the tray would show.",
             false,
         ),
-        ns_ui::DevCommand::new("settings", "Open or close the settings column.", true).arg(
+        ns_ui::DevCommand::new("key", "Press a key inside the app, not through the OS.", true)
+            .arg("key", "string", true, "Such as tab, shift-tab, down, enter, escape.")
+            .arg("panel", "boolean", false, "Send it to the popover."),
+        ns_ui::DevCommand::new("theme", "Switch the light or dark appearance.", true).arg(
+            "light",
+            "boolean",
+            false,
+            "Default true.",
+        ),
+        ns_ui::DevCommand::new("settings", "Open or close the settings page.", true).arg(
             "open",
             "boolean",
             false,
@@ -3515,7 +2544,7 @@ impl ns_ui::DevControl for PromptscopeWindow {
                 );
                 let (tray, live) = {
                     let live = self.live.read(cx);
-                    (tray_state_value(cx, live), live_state_value(live))
+                    (tray_state_value(live), live_state_value(live))
                 };
                 Ok(prompt_state_value(&PromptDevState {
                     busy: self.busy,
@@ -3557,25 +2586,15 @@ impl ns_ui::DevControl for PromptscopeWindow {
             // {"cmd":"workspace","path":"/path/to/workspace"}.
             "workspace" => {
                 let path = text("path").ok_or("path is required")?.to_string();
-                self.leave_replay(cx);
-                ns_ui::show_detail();
-                self.workspace = Some(path);
-                self.selected = None;
-                self.report.clear();
-                self.clear_trail();
-                self.refilter();
-                cx.notify();
+                self.show_workspace(path, cx);
                 Ok(json!({"workspace": self.workspace}))
             }
             // {"cmd":"replay","range":"24h","at":0.5,"group":"workspace","select":"dsh:…"}:
             // at is a share of the window; select does not move the cursor.
             "replay" => {
-                self.replay_open = true;
-                self.workspace = None;
-                self.selected = None;
-                self.report.clear();
-                self.clear_trail();
-                self.refilter();
+                let at = self.replay_at;
+                self.show_replay(cx);
+                self.replay_at = at;
                 if let Some(range) = text("range") {
                     if !replay::RANGES.iter().any(|(id, ..)| *id == range) {
                         return Err(format!("range is one of 6h, 24h, 7d, not {range}"));
@@ -3618,6 +2637,33 @@ impl ns_ui::DevControl for PromptscopeWindow {
                     "selected": self.replay_selected,
                 }))
             }
+            // {"cmd":"key","key":"down"}: a keystroke dispatched in this process.
+            "key" => {
+                let key = text("key").ok_or("key is required")?;
+                let stroke = gpui::Keystroke::parse(Box::leak(key.to_string().into_boxed_str()))
+                    .map_err(|error| error.to_string())?;
+                let panel = args.get("panel").and_then(Value::as_bool).unwrap_or(false);
+                let handle = if panel {
+                    self.live
+                        .read(cx)
+                        .panel_window()
+                        .ok_or("the popover is not open")?
+                } else {
+                    self.window_handle
+                };
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        window.dispatch_keystroke(stroke, cx);
+                    });
+                });
+                Ok(json!({"key": key}))
+            }
+            // {"cmd":"theme","light":true}: the Light appearance switch.
+            "theme" => {
+                let light = args.get("light").and_then(Value::as_bool).unwrap_or(true);
+                self.set_light(light, cx);
+                Ok(json!({"light": light}))
+            }
             "settings" => {
                 self.settings_open = args
                     .get("open")
@@ -3627,14 +2673,7 @@ impl ns_ui::DevControl for PromptscopeWindow {
                 Ok(serde_json::json!({ "open": self.settings_open }))
             }
             "overview" => {
-                self.leave_replay(cx);
-                ns_ui::show_detail();
-                self.workspace = None;
-                self.selected = None;
-                self.report.clear();
-                self.clear_trail();
-                self.refilter();
-                cx.notify();
+                self.show_overview(cx);
                 Ok(json!("overview"))
             }
             // {"cmd":"open","id":"dsh:…"} or {"cmd":"open","source":"dsh","index":0}.
@@ -3674,7 +2713,7 @@ impl ns_ui::DevControl for PromptscopeWindow {
             // {"cmd":"trail","tab":"events","turn":3,"failedOnly":true,"hide":["tool"]}
             "trail" => {
                 if let Some(tab) = text("promptTab") {
-                    if !PROMPT_TABS.iter().any(|(id, _)| *id == tab) {
+                    if !trail::PROMPT_TABS.iter().any(|(id, _)| *id == tab) {
                         return Err(format!(
                             "promptTab is one of standing, skills, mcp, tools, notes, not {tab}"
                         ));
@@ -3682,7 +2721,7 @@ impl ns_ui::DevControl for PromptscopeWindow {
                     self.prompt_tab = tab.to_string().into();
                 }
                 if let Some(tab) = text("tab") {
-                    if !TRAIL_TABS.iter().any(|(id, _)| *id == tab) {
+                    if !trail::TRAIL_TABS.iter().any(|(id, _)| *id == tab) {
                         return Err(format!(
                             "tab is one of conversation, timeline, context, tools, events, not {tab}"
                         ));
@@ -3753,7 +2792,7 @@ impl ns_ui::DevControl for PromptscopeWindow {
                 let path = text("path").ok_or("path is required")?;
                 let handle = {
                     let live = self.live.read(cx);
-                    live.panel_window(cx)
+                    live.panel_window()
                 };
                 let handle = handle.ok_or("the popover is not open")?;
                 ns_ui::capture_window(cx, handle, std::path::Path::new(path))
@@ -3761,7 +2800,7 @@ impl ns_ui::DevControl for PromptscopeWindow {
             // {"cmd":"tray"}
             "tray" => {
                 let live = self.live.read(cx);
-                Ok(tray_state_value(cx, live))
+                Ok(tray_state_value(live))
             }
             other => Err(reject_unknown(other)),
         }

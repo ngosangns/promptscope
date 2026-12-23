@@ -195,7 +195,7 @@ Sessions under `/tmp` (and `/var/folders`) and subagents are marked as noise; th
 
 ## Window
 
-`promptscope-gpui` lives in `apps/promptscope-gpui`. It indexes the same session directories with its own Rust scanner, and runs the installed `promptscope` CLI for `report <source> <path> --json` when a session is opened and for `update --check --json` / `update`. The CLI must be installed for session pages to work. It links the shared chrome crate `ns-ui` from the `ns-gpui` repo. Build it from `apps/promptscope-gpui`:
+`promptscope-gpui` lives in `apps/promptscope-gpui`. It indexes the same session directories with its own Rust scanner, and runs the installed `promptscope` CLI for `report <source> <path> --json` when a session is opened and for `update --check --json` / `update`. The CLI must be installed for session pages to work. It is drawn with stock GPUI Kit widgets and links the shared crate `ns-ui` from the `ns-gpui` repo for the theme, tray and dev channel. It needs Rust 1.100 and opens no smaller than 640 × 480. Build it from `apps/promptscope-gpui`:
 
 ```bash
 cargo run --release                          # run from source
@@ -204,10 +204,10 @@ task dev:install:promptscope                 # installs "Promptscope Dev.app" in
 
 Navigation:
 
-- **Sidebar**: Overview (all sessions, sessions by agent, prompt components, skills and MCP servers from the cache, scan notes), Replay (the library played back over 6 h, 24 h or 7 d), then one row per workspace.
-- **Workspace page**: stats for the current filters, plus the session list with search and source chips (All and one per agent). Rescan is in the page header and the right rail.
+- **Sidebar**: a time filter, Overview (all sessions, sessions by agent, prompt components, skills and MCP servers from the cache, scan notes), Replay (the library played back over 6 h, 24 h or 7 d), Settings, then one row per workspace.
+- **Workspace page**: stats for the current filters, plus the session list with search and source tabs (All and one per agent). Enter in the search box moves the arrow keys to the list. Rescan is in the page header.
 - **Session page**: header (agent, last active, tokens, turns, reveal in Finder, copy, Details), previous/next session, then the tabs Conversation, Timeline, Context, Tool time and Events, with a filter for event kinds, failed events and turns. Below: Prompt breakdown with the tabs Standing, Skills, MCP, Tool cost and Notes.
-- **Settings** (right rail): check for and install CLI updates, and show or hide temporary and subagent sessions.
+- **Settings**: hide temporary and subagent sessions, hide missing workspaces, close to tray, light appearance, and CLI updates. Escape closes it.
 
 In a narrow window the panes stack and the workspace page gets a Sessions / Overview toggle.
 

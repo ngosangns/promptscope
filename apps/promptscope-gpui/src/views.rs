@@ -1,29 +1,35 @@
 //! The window's pages: library overview, workspace, and session. A selected
 //! session is the primary surface (narrow list + wide detail); the workspace
-//! overview shrinks to a summary in the breadcrumb bar and is one Back away.
+//! overview is one breadcrumb away.
 
 use std::collections::HashMap;
 
-use ely_gpui_component::buttons::{ButtonVariant, IconButton};
-use ely_gpui_component::forms::Input;
-use ely_gpui_component::layout::{ScrollArea, v_stack};
-use ely_gpui_component::navigation::{Breadcrumb, Crumb};
-use ely_gpui_component::primitives::{FocusRing, IconName};
-use ely_gpui_component::theme::ControlSize;
 use gpui::{
-    AnyElement, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Role, SharedString, StatefulInteractiveElement,
-    Styled, div, prelude::*, px, uniform_list,
+    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
-use ns_ui::{awareness, icon, icon_tinted, quiet_button, skeleton_list, theme, working_row};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::list::{List, ListDelegate, ListItem, ListState};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::skeleton::Skeleton;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, h_flex, v_flex,
+};
 
 use crate::scan::Session;
-use crate::{
-    AGENTS, PromptscopeWindow, agent_mark, charts, convo, pane_header, prompt_section, scan, ui,
-};
+use crate::{AGENTS, PromptscopeWindow, convo, scan, trail, ui};
 
-/// Height of a session row: title line plus meta line.
-pub(crate) const ROW_HEIGHT: f32 = 48.;
+/// Narrowest the session list is drawn beside the detail.
+const LIST_WIDTH: f32 = 280.;
 
 fn selected_session(window: &PromptscopeWindow) -> Option<Session> {
     window
@@ -44,8 +50,51 @@ pub(crate) fn page(
     } else if window.workspace.is_some() {
         workspace_page(window, counts, cx)
     } else {
-        overview_page(window)
+        overview_page(window, cx)
     }
+}
+
+/// A page's title bar: what it is, then its actions.
+fn page_bar(title: impl IntoElement, cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .flex_shrink_0()
+        .px_4()
+        .py_2()
+        .gap_2()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_semibold()
+                .child(title),
+        )
+}
+
+/// A spinner with what it waits for, over placeholder rows.
+pub(crate) fn loading(label: &'static str, rows: usize) -> Div {
+    let mut body = v_flex().w_full().gap_2().p_4().child(
+        h_flex()
+            .gap_2()
+            .child(Spinner::new())
+            .child(div().text_sm().child(label)),
+    );
+    for _ in 0..rows {
+        body = body.child(Skeleton::new().h_6().w_full());
+    }
+    body
+}
+
+/// A stock empty state.
+pub(crate) fn empty(title: &'static str, text: impl Into<SharedString>) -> Empty {
+    Empty::new().header(
+        EmptyHeader::new()
+            .title(EmptyTitle::new().child(title))
+            .description(EmptyDescription::new().child(text.into())),
+    )
 }
 
 // ----------------------------------------------------------------- overview
@@ -59,86 +108,123 @@ fn shown_caption(hide_noise: bool, hide_missing: bool) -> &'static str {
     }
 }
 
-pub(crate) fn overview_page(window: &PromptscopeWindow) -> AnyElement {
-    let mut body = v_stack().w_full().gap_3();
-    let standing_total: i64 = window
-        .derived
-        .standing
-        .iter()
-        .map(|(_, bytes)| *bytes)
-        .sum();
-    body = body.child(
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(ui::stat_card(
-                "kpi-disk",
-                "Sessions on disk",
-                ui::grouped(window.sessions.len() as i64),
-                &if window.skipped > 0 {
-                    format!(
-                        "{} empty CLI sessions skipped",
-                        ui::grouped(window.skipped as i64)
-                    )
-                } else {
-                    "All readable sessions".to_string()
-                },
-                None,
-            ))
-            .child(ui::stat_card(
-                "kpi-shown",
-                "Sessions shown",
-                ui::grouped(window.shown.len() as i64),
-                shown_caption(window.hide_noise, window.hide_missing_workspaces),
-                Some("Change this in Settings → Library.".into()),
-            ))
-            .child(ui::stat_card(
-                "kpi-standing",
-                "Standing prompt",
-                ui::tokens(standing_total),
-                "Est. tokens (bytes ÷ 4), summed over cached sessions",
-                Some(ui::exact_tokens(standing_total)),
-            )),
-    );
-    let sources = &window.derived.agent_breakdown;
-    if !sources.is_empty() {
-        body = body
-            .child(ui::heading("Sessions by agent"))
-            .child(ui::breakdown("src", sources, 8, ui::grouped, |n| {
-                ui::plural(n as usize, "session")
-            }));
-    }
-    if !window.notes.is_empty() {
-        body = body
-            .child(ui::heading("Scan notes"))
-            .child(ui::note(window.notes.clone()));
-    }
-    body = body.child(prompt_breakdowns(
-        window,
-        "No prompt data is cached for this filter. Open a session to read its full transcript.",
-    ));
-    ScrollArea::new("overview-scroll")
-        .vertical()
-        .track_scroll(&window.overview_scroll)
+fn rescan_button(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> Button {
+    Button::new("rescan")
+        .small()
+        .outline()
+        .icon(IconName::RefreshCw)
+        .label("Rescan")
+        .loading(window.busy)
+        .on_click(cx.listener(|this, _, _, cx| this.scan(cx)))
+}
+
+fn overview_page(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> AnyElement {
+    let bar = page_bar("Overview", cx).child(rescan_button(window, cx));
+    let content = if window.sessions.is_empty() {
+        empty(
+            "No sessions on disk yet",
+            "Rescan after an agent writes a transcript.",
+        )
+        .content(EmptyContent::new().child(rescan_button(window, cx)))
+        .into_any_element()
+    } else {
+        let standing_total: i64 = window
+            .derived
+            .standing
+            .iter()
+            .map(|(_, bytes)| *bytes)
+            .sum();
+        let skipped = if window.skipped > 0 {
+            format!(
+                "{} empty CLI sessions skipped",
+                ui::grouped(window.skipped as i64)
+            )
+        } else {
+            "All readable sessions".to_string()
+        };
+        let mut body = v_flex().w_full().p_4().gap_3().child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .items_stretch()
+                .gap_3()
+                .child(ui::stat_card(
+                    "kpi-disk",
+                    "Sessions on disk",
+                    ui::grouped(window.sessions.len() as i64),
+                    &skipped,
+                    None,
+                    cx,
+                ))
+                .child(ui::stat_card(
+                    "kpi-shown",
+                    "Sessions shown",
+                    ui::grouped(window.shown.len() as i64),
+                    shown_caption(window.hide_noise, window.hide_missing_workspaces),
+                    Some("Change this in Settings.".into()),
+                    cx,
+                ))
+                .child(ui::stat_card(
+                    "kpi-standing",
+                    "Standing prompt",
+                    ui::tokens(standing_total),
+                    "Est. tokens (bytes ÷ 4), summed over cached sessions",
+                    Some(ui::exact_tokens(standing_total)),
+                    cx,
+                )),
+        );
+        let sources = &window.derived.agent_breakdown;
+        if !sources.is_empty() {
+            body = body
+                .child(ui::heading("Sessions by agent"))
+                .child(ui::breakdown(
+                    "src",
+                    sources,
+                    8,
+                    ui::grouped,
+                    |n| ui::plural(n as usize, "session"),
+                    cx,
+                ));
+        }
+        if !window.notes.is_empty() {
+            body = body
+                .child(ui::heading("Scan notes"))
+                .child(ui::note(window.notes.clone(), cx));
+        }
+        body.child(prompt_breakdowns(
+            window,
+            "No prompt data is cached for this filter. Open a session to read its full transcript.",
+            cx,
+        ))
+        .into_any_element()
+    };
+    v_flex()
         .size_full()
-        .child(div().p_4().child(body))
+        .child(bar)
+        .child(
+            div()
+                .id("overview-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&window.overview_scroll)
+                .child(content),
+        )
         .into_any_element()
 }
 
 /// Components, skills, and MCP servers summed over the sessions in view.
-fn prompt_breakdowns(window: &PromptscopeWindow, empty: &'static str) -> Div {
-    let mut body = v_stack().w_full().gap_2();
+fn prompt_breakdowns(window: &PromptscopeWindow, empty: &'static str, cx: &App) -> Div {
+    let mut body = v_flex().w_full().gap_2();
     let standing = &window.derived.standing;
+    body = body.child(ui::heading("Prompt components"));
     if standing.is_empty() {
-        body = body
-            .child(ui::heading("Prompt components"))
-            .child(awareness(empty));
+        body = body.child(ui::note(empty, cx));
     } else {
         body = body
-            .child(ui::heading("Prompt components"))
             .child(ui::note(
                 "What every request carries before the conversation starts. Est. tokens (bytes ÷ 4).",
+                cx,
             ))
             .child(ui::breakdown(
                 "comp",
@@ -146,228 +232,263 @@ fn prompt_breakdowns(window: &PromptscopeWindow, empty: &'static str) -> Div {
                 8,
                 ui::tokens,
                 ui::exact_tokens,
+                cx,
             ));
     }
     let skills = &window.derived.skills;
     if !skills.is_empty() {
         body = body
             .child(ui::heading("Skills in prompt"))
-            .child(ui::note(format!(
-                "{} skills. Est. tokens their catalog lines add to every request.",
-                skills.len()
-            )))
+            .child(ui::note(
+                format!(
+                    "{} skills. Est. tokens their catalog lines add to every request.",
+                    skills.len()
+                ),
+                cx,
+            ))
             .child(ui::breakdown(
                 "skill",
                 skills,
                 8,
                 ui::tokens,
                 ui::exact_tokens,
+                cx,
             ));
     }
     let mcps = &window.derived.mcp;
     if !mcps.is_empty() {
         body = body
             .child(ui::heading("MCP servers in prompt"))
-            .child(ui::note(format!(
-                "{} servers. Est. tokens their tool catalogs add to every request.",
-                mcps.len()
-            )))
-            .child(ui::breakdown("mcp", mcps, 8, ui::tokens, ui::exact_tokens));
+            .child(ui::note(
+                format!(
+                    "{} servers. Est. tokens their tool catalogs add to every request.",
+                    mcps.len()
+                ),
+                cx,
+            ))
+            .child(ui::breakdown(
+                "mcp",
+                mcps,
+                8,
+                ui::tokens,
+                ui::exact_tokens,
+                cx,
+            ));
     }
     body
 }
 
 // ---------------------------------------------------------------- workspace
 
-fn workspace_overview(window: &PromptscopeWindow) -> Div {
+fn workspace_overview(window: &PromptscopeWindow, cx: &App) -> Div {
     let bytes = window.derived.shown_bytes as i64;
-    let mut body = v_stack().w_full().gap_3();
-    body = body.child(
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(ui::stat_card(
-                "kpi-ws-sessions",
-                "Sessions",
-                ui::grouped(window.shown.len() as i64),
-                "Matching the current filters",
-                None,
-            ))
-            .child(ui::stat_card(
-                "kpi-ws-bytes",
-                "Transcript size",
-                ui::tokens(bytes),
-                "Est. tokens (bytes ÷ 4)",
-                Some(ui::exact_tokens(bytes)),
-            )),
-    );
-    body.child(prompt_breakdowns(
-        window,
-        "No prompt data is cached for this workspace. Open a session to read its full transcript.",
-    ))
+    v_flex()
+        .w_full()
+        .p_4()
+        .gap_3()
+        .child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .items_stretch()
+                .gap_3()
+                .child(ui::stat_card(
+                    "kpi-ws-sessions",
+                    "Sessions",
+                    ui::grouped(window.shown.len() as i64),
+                    "Matching the current filters",
+                    None,
+                    cx,
+                ))
+                .child(ui::stat_card(
+                    "kpi-ws-bytes",
+                    "Transcript size",
+                    ui::tokens(bytes),
+                    "Est. tokens (bytes ÷ 4)",
+                    Some(ui::exact_tokens(bytes)),
+                    cx,
+                )),
+        )
+        .child(prompt_breakdowns(
+            window,
+            "No prompt data is cached for this workspace. Open a session to read its full transcript.",
+            cx,
+        ))
 }
 
-pub(crate) fn workspace_page(
+/// The open workspace's path, as the page names it.
+pub(crate) fn workspace_title(cwd: &str) -> String {
+    if cwd.is_empty() {
+        "(no workspace)".into()
+    } else {
+        ns_ui::display_path(cwd)
+    }
+}
+
+fn workspace_page(
     window: &PromptscopeWindow,
     counts: &HashMap<String, usize>,
     cx: &mut Context<PromptscopeWindow>,
 ) -> AnyElement {
-    let overview_body = ScrollArea::new("workspace-overview-scroll")
-        .vertical()
-        .track_scroll(&window.overview_scroll)
-        .flex_1()
-        .min_h(px(0.))
-        .child(div().p_4().child(workspace_overview(window)));
+    let title = workspace_title(window.workspace.as_deref().unwrap_or(""));
+    let bar = page_bar(ui::tip("workspace-path", title.clone(), title.clone()), cx)
+        .child(rescan_button(window, cx));
     let overview = div()
+        .id("workspace-overview-scroll")
         .size_full()
-        .min_w(px(0.))
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .child(pane_header("Overview", None))
-        .child(overview_body);
+        .overflow_y_scroll()
+        .track_scroll(&window.overview_scroll)
+        .child(workspace_overview(window, cx));
     let sessions = session_list(window, counts, cx);
-    if window.narrow {
-        let entity = cx.entity().clone();
+    let body = if window.narrow {
         let showing_overview = window.ws_view.as_ref() == "overview";
-        let toggle = div()
-            .flex_shrink_0()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(theme().border)
-            .child(ns_ui::segmented(
-                "ws-view",
-                [
-                    ("sessions", "Sessions", "scope"),
-                    ("overview", "Overview", "grid"),
-                ],
-                window.ws_view.as_ref(),
-                move |value, _, cx| {
-                    let value = value.clone();
-                    entity.update(cx, |this, cx| {
-                        this.ws_view = value;
-                        cx.notify();
-                    });
-                },
-            ));
-        return v_stack()
+        let toggle = TabBar::new("ws-view")
+            .segmented()
+            .selected_index(usize::from(showing_overview))
+            .child(Tab::new().label("Sessions"))
+            .child(Tab::new().label("Overview"))
+            .on_click(cx.listener(|this, index: &usize, _, cx| {
+                this.ws_view = if *index == 0 { "sessions" } else { "overview" }.into();
+                cx.notify();
+            }));
+        v_flex()
             .size_full()
-            .min_h(px(0.))
-            .child(toggle)
-            .child(div().flex_1().min_h(px(0.)).child(if showing_overview {
+            .child(div().flex_shrink_0().px_3().py_2().child(toggle))
+            .child(div().flex_1().min_h_0().child(if showing_overview {
                 overview.into_any_element()
             } else {
                 sessions
             }))
-            .into_any_element();
-    }
-    div()
+            .into_any_element()
+    } else {
+        h_resizable("workspace-split")
+            .child(
+                resizable_panel()
+                    .size(px(window.content_width * 0.45))
+                    .size_range(px(LIST_WIDTH)..px(2000.))
+                    .child(overview),
+            )
+            .child(
+                resizable_panel()
+                    .size_range(px(LIST_WIDTH)..px(2000.))
+                    .child(sessions),
+            )
+            .into_any_element()
+    };
+    v_flex()
         .size_full()
-        .flex_1()
-        .min_h(px(0.))
-        .min_w(px(0.))
-        .child(ns_ui::fitted_split(
-            "workspace-detail-split",
-            320.,
-            &[0.42, 0.58],
-            vec![overview.into_any_element(), sessions.into_any_element()],
-        ))
+        .child(bar)
+        .child(div().flex_1().min_h_0().child(body))
         .into_any_element()
 }
 
 // ------------------------------------------------------------------ session
 
-/// Breadcrumb bar: back, where you are, and a one-line workspace summary.
+/// Breadcrumb bar: back, where you are, and the position among the sessions.
 fn session_bar(
     window: &PromptscopeWindow,
     session: &Session,
     cx: &mut Context<PromptscopeWindow>,
 ) -> Div {
-    let palette = theme();
-    let workspace = if session.cwd.is_empty() {
-        scan::short_cwd("")
-    } else {
-        scan::short_cwd(&session.cwd)
-    };
-    let mut crumbs = vec![
-        Crumb::new("overview", "Overview").icon(IconName::LayoutGrid),
-        Crumb::new("workspace", ui::clip(&workspace, 28)).icon(IconName::Folder),
-    ];
+    let workspace = scan::short_cwd(&session.cwd);
     let (title, _) = ui::display_title(session);
-    crumbs.push(Crumb::new("session", ui::clip(&title, 24)));
-    let entity = cx.entity().clone();
-    let crumbs = Breadcrumb::new("trail", crumbs).on_select(move |level, _, _, cx| {
-        entity.update(cx, |this, cx| {
-            match level {
-                0 => this.go_overview(),
-                1 => this.back_to_workspace(),
-                _ => return,
-            }
-            cx.notify();
-        });
-    });
-    let back = IconButton::new("session-back", IconName::ArrowLeft)
-        .variant(ButtonVariant::Ghost)
-        .size(ControlSize::Sm)
-        .tooltip("Back to workspace sessions")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.back_to_workspace();
-            cx.notify();
-        }));
-    let mut bar = div()
-        .h(px(40.))
+    let entity = cx.entity();
+    let go_overview = entity.clone();
+    let crumbs = Breadcrumb::new()
+        .id("trail")
+        .child(BreadcrumbItem::new("Overview").on_click(move |_, _, cx| {
+            go_overview.update(cx, |this, cx| {
+                this.go_overview();
+                cx.notify();
+            });
+        }))
+        .child(
+            BreadcrumbItem::new(ui::clip(&workspace, if window.narrow { 16 } else { 28 }))
+                .on_click(move |_, _, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.back_to_workspace();
+                        cx.notify();
+                    });
+                }),
+        )
+        .child(BreadcrumbItem::new(ui::clip(
+            &title,
+            if window.narrow { 16 } else { 32 },
+        )));
+    let mut bar = h_flex()
+        .w_full()
         .flex_shrink_0()
         .px_3()
-        .flex()
-        .items_center()
+        .py_2()
         .gap_2()
         .border_b_1()
-        .border_color(palette.border)
-        .child(back);
-    bar = if window.narrow {
-        bar.child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .text_xs()
-                .text_color(palette.muted)
-                .child(format!("Sessions in {workspace}")),
+        .border_color(cx.theme().border)
+        .child(
+            Button::new("session-back")
+                .small()
+                .ghost()
+                .icon(IconName::ArrowLeft)
+                .tooltip("Back to workspace sessions")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.back_to_workspace();
+                    cx.notify();
+                })),
         )
-    } else {
-        bar.child(div().flex_1().min_w(px(0.)).overflow_hidden().child(crumbs))
-    };
-    if !window.narrow {
-        let bytes = window.derived.shown_bytes;
-        bar = bar.child(
-            div()
-                .flex_shrink_0()
-                .text_xs()
-                .text_color(palette.muted)
-                .child(format!(
-                    "Workspace: {} · {} est. tokens",
-                    ui::plural(window.shown.len(), "session"),
-                    ui::tokens(bytes as i64)
-                )),
-        );
+        .child(div().flex_1().min_w_0().overflow_hidden().child(crumbs));
+    let position = window
+        .shown
+        .iter()
+        .position(|&index| window.sessions[index].id == session.id);
+    if let Some(position) = position {
+        let total = window.shown.len();
+        let step =
+            |id: &'static str, icon: IconName, tip: &'static str, delta: isize, off: bool| {
+                Button::new(id)
+                    .small()
+                    .ghost()
+                    .icon(icon)
+                    .tooltip(tip)
+                    .disabled(off)
+                    .on_click(cx.listener(move |this, _, _, cx| this.step(delta, cx)))
+            };
+        bar = bar
+            .child(ui::note(
+                format!(
+                    "{} of {}",
+                    ui::grouped(position as i64 + 1),
+                    ui::grouped(total as i64)
+                ),
+                cx,
+            ))
+            .child(step(
+                "session-prev",
+                IconName::ChevronUp,
+                "Previous session (Up)",
+                -1,
+                position == 0,
+            ))
+            .child(step(
+                "session-next",
+                IconName::ChevronDown,
+                "Next session (Down)",
+                1,
+                position + 1 >= total,
+            ));
     }
     bar
 }
 
-pub(crate) fn session_page(
+fn session_page(
     window: &PromptscopeWindow,
     counts: &HashMap<String, usize>,
     cx: &mut Context<PromptscopeWindow>,
 ) -> AnyElement {
     let Some(session) = selected_session(window) else {
-        return div()
-            .p_4()
-            .child(awareness(
-                "This session is no longer in the library. Rescan, or pick another.",
-            ))
-            .into_any_element();
+        return empty(
+            "Session not found",
+            "This session is no longer in the library. Rescan, or pick another.",
+        )
+        .into_any_element();
     };
     let bar = session_bar(window, &session, cx);
     let detail = session_detail_pane(window, &session, cx);
@@ -375,24 +496,20 @@ pub(crate) fn session_page(
         detail
     } else {
         let list = session_list(window, counts, cx);
-        div()
-            .size_full()
-            .min_w(px(0.))
-            .min_h(px(0.))
-            .child(ns_ui::fitted_split(
-                "workspace-session-split",
-                ns_ui::MIN_PANE,
-                &[0.3, 0.7],
-                vec![list.into_any_element(), detail.into_any_element()],
-            ))
+        h_resizable("session-split")
+            .child(
+                resizable_panel()
+                    .size(px(window.list_width()))
+                    .size_range(px(LIST_WIDTH)..px(560.))
+                    .child(list),
+            )
+            .child(resizable_panel().child(detail))
             .into_any_element()
     };
-    v_stack()
+    v_flex()
         .size_full()
-        .min_h(px(0.))
-        .min_w(px(0.))
         .child(bar)
-        .child(div().flex_1().min_h(px(0.)).min_w(px(0.)).child(main))
+        .child(div().flex_1().min_h_0().min_w_0().child(main))
         .into_any_element()
 }
 
@@ -401,374 +518,240 @@ fn session_detail_pane(
     session: &Session,
     cx: &mut Context<PromptscopeWindow>,
 ) -> AnyElement {
-    let position = window
-        .shown
-        .iter()
-        .position(|&index| window.sessions[index].id == session.id);
-    let total = window.shown.len();
-    let nav = |id: &'static str, glyph: IconName, tip: &'static str, delta: isize, off: bool| {
-        IconButton::new(id, glyph)
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm)
-            .tooltip(tip)
-            .disabled(off)
-            .on_click(cx.listener(move |this, _, _, cx| this.step(delta, cx)))
-    };
-    let mut head = div()
-        .h(px(40.))
-        .flex_shrink_0()
-        .px_3()
-        .flex()
-        .items_center()
-        .gap_2()
-        .border_b_1()
-        .border_color(theme().border)
-        .text_sm()
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(div().w(px(3.)).h(px(16.)).rounded_sm().bg(theme().accent))
-        .child("Session")
-        .child(div().flex_1());
-    if let Some(position) = position {
-        head = head
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(theme().muted)
-                    .child(format!(
-                        "{} of {}",
-                        ui::grouped(position as i64 + 1),
-                        ui::grouped(total as i64)
-                    )),
-            )
-            .child(nav(
-                "session-prev",
-                IconName::ChevronLeft,
-                "Previous session (Up)",
-                -1,
-                position == 0,
-            ))
-            .child(nav(
-                "session-next",
-                IconName::ChevronRight,
-                "Next session (Down)",
-                1,
-                position + 1 >= total,
-            ));
-    }
-
-    let mut page = v_stack().w_full().min_w(px(0.)).gap_4();
+    let mut page = v_flex().w_full().min_w_0().p_4().gap_4();
     page = page.child(convo::header(window, session, cx));
-    let loading = window.report.starts_with("Reading");
+    let loading_report = window.report.starts_with("Reading");
     if !window.report_error.is_empty() {
-        page = page.child(report_error(&window.report_error));
-    } else if loading {
+        page = page.child(report_error(&window.report_error, cx));
+    } else if loading_report {
+        page = page.child(loading("Reading analysis…", 6));
+    } else if window.trajectory.is_empty() {
         page = page
-            .child(working_row("report-wait", "Reading analysis…"))
-            .child(skeleton_list("report-skeleton", 6));
+            .child(ui::heading("Conversation"))
+            .child(ui::note(
+                "This log recorded no events, so there is no conversation or timeline to show. The prompt breakdown below still applies.",
+                cx,
+            ))
+            .child(trail::prompt_section(window, cx));
     } else {
-        page = page.child(charts(window, cx));
-        page = page.child(prompt_section(window, cx));
+        page = page
+            .child(trail::summary(window, cx))
+            .child(convo::tab_row("trail-tabs", window, cx))
+            .child(trail::panel(window, cx))
+            .child(trail::prompt_section(window, cx));
     }
-    let scroll = ScrollArea::new("session-detail-scroll")
-        .vertical()
-        .track_scroll(&window.session_detail_scroll)
+    let scroll = div()
+        .id("session-detail-scroll")
         .size_full()
-        .child(div().p_4().child(page));
+        .overflow_y_scroll()
+        .track_scroll(&window.session_detail_scroll)
+        .child(page);
     // Past the header the tab bar is pinned to the top of the pane, so a long
     // conversation never leaves it behind.
     let pinned = window.report_error.is_empty()
-        && !window.report.starts_with("Reading")
+        && !loading_report
         && !window.trajectory.is_empty()
         && f32::from(window.session_detail_scroll.offset().y) < -170.;
-    let body = div()
-        .relative()
-        .flex_1()
-        .min_h(px(0.))
-        .child(scroll)
-        .children(pinned.then(|| {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .child(convo::tab_row("trail-tabs-pinned", window, cx))
-        }));
     div()
+        .relative()
         .size_full()
-        .min_w(px(0.))
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .bg(theme().editor)
-        .child(head)
-        .child(body)
+        .min_w_0()
+        .child(scroll)
+        .when(pinned, |pane| {
+            pane.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .px_4()
+                    .bg(cx.theme().background)
+                    .child(convo::tab_row("trail-tabs-pinned", window, cx)),
+            )
+        })
         .into_any_element()
 }
 
-fn report_error(reason: &str) -> Div {
-    let palette = theme();
-    v_stack()
+fn report_error(reason: &str, cx: &mut Context<PromptscopeWindow>) -> Div {
+    v_flex()
         .w_full()
         .gap_1()
-        .p_3()
-        .rounded_md()
-        .bg(palette.err_bg)
         .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(palette.err)
-                .child("Could not read this session"),
+            Alert::error("report-error", reason.to_string()).title("Could not read this session"),
         )
-        .child(
-            div()
-                .text_xs()
-                .line_height(px(18.))
-                .text_color(palette.text)
-                .child(reason.to_string()),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(palette.muted)
-                .child("The transcript may be missing, still being written, or in a format promptscope does not know. Rescan to try again."),
-        )
+        .child(ui::note(
+            "The transcript may be missing, still being written, or in a format promptscope does not know. Rescan to try again.",
+            cx,
+        ))
 }
 
 // ------------------------------------------------------------- session list
 
-pub(crate) fn session_list(
+/// The Kit list's view of the shown sessions. It reads rows from the window
+/// only as they are drawn, so a library of thousands costs a screenful.
+pub(crate) struct SessionRows {
+    pub(crate) window: WeakEntity<PromptscopeWindow>,
+    pub(crate) count: usize,
+    pub(crate) selected: Option<IndexPath>,
+}
+
+impl SessionRows {
+    fn session<'a>(&self, row: usize, cx: &'a App) -> Option<&'a Session> {
+        let window = self.window.upgrade()?.read(cx);
+        window
+            .shown
+            .get(row)
+            .and_then(|&slot| window.sessions.get(slot))
+    }
+}
+
+impl ListDelegate for SessionRows {
+    type Item = ListItem;
+
+    fn items_count(&self, _: usize, _: &App) -> usize {
+        self.count
+    }
+
+    fn perform_search(
+        &mut self,
+        _: &str,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) -> Task<()> {
+        Task::ready(())
+    }
+
+    fn item_accessibility_label(&self, ix: IndexPath, cx: &App) -> Option<SharedString> {
+        let session = self.session(ix.row, cx)?;
+        let (title, _) = ui::display_title(session);
+        Some(format!("{title}, {}", ui::row_meta(session)).into())
+    }
+
+    fn render_item(
+        &mut self,
+        ix: IndexPath,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> Option<ListItem> {
+        let session = self.session(ix.row, cx)?;
+        let (title, dim) = ui::display_title(session);
+        let meta = ui::row_meta(session);
+        let icon = ui::agent_icon(&session.source);
+        let muted = cx.theme().muted_foreground;
+        Some(
+            ListItem::new(ix)
+                .selected(self.selected == Some(ix))
+                .py_1()
+                .child(
+                    h_flex().w_full().gap_2().child(icon).child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_medium()
+                                    .when(dim, |title| title.text_color(muted))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(meta),
+                            ),
+                    ),
+                ),
+        )
+    }
+
+    fn set_selected_index(
+        &mut self,
+        ix: Option<IndexPath>,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) {
+        self.selected = ix;
+        cx.notify();
+    }
+}
+
+fn session_list(
     window: &PromptscopeWindow,
     counts: &HashMap<String, usize>,
     cx: &mut Context<PromptscopeWindow>,
 ) -> AnyElement {
-    let palette = theme();
     let matched = window.shown.len();
-    let query = &window.query_input;
-    let entity = cx.entity().clone();
-    let focus = window.list_focus.clone();
-    let list = uniform_list("sessions", matched, move |range, _, cx| {
-        let row_entity = entity.clone();
-        let row_focus = focus.clone();
-        entity.update(cx, move |this, _| {
-            let mut rows = Vec::with_capacity(range.len());
-            for index in range {
-                let Some(session) = this
-                    .shown
-                    .get(index)
-                    .and_then(|slot| this.sessions.get(*slot))
-                else {
-                    continue;
-                };
-                let picked = this.selected.as_deref() == Some(session.id.as_str());
-                rows.push(session_row(session, index, picked, &row_focus, &row_entity));
-            }
-            rows
-        })
-    })
-    .track_scroll(&window.session_list_scroll)
-    .flex_1()
-    .min_h(px(0.))
-    .w_full();
-    div()
-        .id("session-list-pane")
-        .track_focus(&window.list_focus)
-        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-            let delta = match ns_ui::keys::plain_key(&event.keystroke) {
-                Some("down") => 1,
-                Some("up") => -1,
-                _ => return,
-            };
-            let selected = this.selected.clone();
-            this.step(delta, cx);
-            if this.selected != selected {
-                cx.stop_propagation();
-            }
-        }))
+    v_flex()
         .size_full()
-        .flex()
-        .flex_col()
-        .min_w(px(0.))
-        .min_h(px(0.))
-        .overflow_hidden()
-        .child(
-            div()
-                .h(px(40.))
-                .flex_shrink_0()
-                .px_3()
-                .flex()
-                .items_center()
-                .gap_2()
-                .border_b_1()
-                .border_color(palette.border)
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(div().w(px(3.)).h(px(16.)).rounded_sm().bg(palette.accent))
-                .child(ui::plural(matched, "session")),
-        )
+        .min_w_0()
+        .min_h_0()
         .child(
             div()
                 .flex_shrink_0()
                 .px_3()
                 .py_2()
-                .child(div().w_full().child(Input::new(query))),
+                .child(Input::new(&window.query_input).cleanable(true)),
         )
-        .child(source_chips(window, counts, cx))
-        .child(session_notice(window, matched, cx))
-        .child(list)
-        .into_any_element()
-}
-
-/// One row of the virtualized session list. Height is exactly `ROW_HEIGHT`, so
-/// `uniform_list` can place rows it has not built.
-fn session_row(
-    session: &Session,
-    index: usize,
-    picked_row: bool,
-    focus: &FocusHandle,
-    entity: &Entity<PromptscopeWindow>,
-) -> AnyElement {
-    let palette = theme();
-    let (title, dim) = ui::display_title(session);
-    let meta = ui::row_meta(session);
-    let id = session.id.clone();
-    let source = session.source.clone();
-    let focus = focus.clone();
-    let entity = entity.clone();
-    div()
-        .id(SharedString::from(format!("sess-{index}")))
-        .role(Role::ListItem)
-        .aria_selected(picked_row)
-        .aria_label(SharedString::from(format!("{title}, {meta}")))
-        .h(px(ROW_HEIGHT))
-        .w_full()
-        .px_2()
-        .flex()
-        .items_center()
-        .gap_2()
-        .rounded_sm()
-        .cursor_pointer()
-        .overflow_hidden()
-        .border_l_2()
-        .border_color(if picked_row {
-            gpui::Hsla::from(palette.accent)
-        } else {
-            gpui::transparent_black()
-        })
-        .when(picked_row, |row| row.bg(palette.selected))
-        .when(!picked_row, |row| {
-            row.hover(|style| style.bg(palette.hover))
-        })
-        .child(icon(agent_mark(&source)))
+        .child(source_tabs(window, counts, cx))
+        .child(
+            div()
+                .flex_shrink_0()
+                .px_3()
+                .py_1()
+                .child(ui::note(ui::plural(matched, "session"), cx)),
+        )
+        .children(session_notice(window, matched, cx))
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .truncate()
-                        .text_sm()
-                        .line_height(px(20.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if dim { palette.muted } else { palette.text })
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_xs()
-                        .line_height(px(16.))
-                        .text_color(palette.muted)
-                        .child(meta),
-                ),
+                .min_h_0()
+                .child(List::new(&window.list).p_1()),
         )
-        .on_click(move |_, window, cx| {
-            focus.focus(window, cx);
-            let id = id.clone();
-            entity.update(cx, |this, cx| this.open(id, cx));
-        })
         .into_any_element()
 }
 
-/// One scrollable row of source chips. Single-select, logo first, then name and count.
-fn source_chips(
+/// The source filter: every agent with sessions, single choice. Tabs that do
+/// not fit scroll, and Kit's menu lists them all.
+fn source_tabs(
     window: &PromptscopeWindow,
     counts: &HashMap<String, usize>,
     cx: &mut Context<PromptscopeWindow>,
-) -> impl IntoElement + use<> {
+) -> impl IntoElement {
     let total: usize = counts.values().copied().sum();
-    let selected = window.source.as_deref().unwrap_or("all");
-    let entity = cx.entity().clone();
-    let mut chips = Vec::new();
-    let mut add_chip = |id: &'static str, label: String, count: usize, logo: &'static str| {
-        let on = selected == id;
-        let source = (id != "all").then(|| id.to_string());
-        let entity = entity.clone();
-        let palette = theme();
-        let foreground = if on {
-            palette.accent_ink
-        } else {
-            palette.muted
-        };
-        let text = format!("{label} {}", ui::grouped(count as i64));
-        chips.push(
-            div()
-                .id(SharedString::from(format!("source-chip-{id}")))
-                .role(Role::RadioButton)
-                .aria_selected(on)
-                .aria_label(SharedString::from(text.clone()))
-                .tab_index(0)
-                .focus_ring(cx)
-                .cursor_pointer()
-                .flex_shrink_0()
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(move |_, _, cx| {
-                    let source = source.clone();
-                    entity.update(cx, |this, cx| {
-                        this.set_source(source);
-                        cx.notify();
-                    });
-                })
-                .flex()
-                .items_center()
-                .gap_2()
-                .h(px(30.))
-                .px_3()
-                .rounded_full()
-                .border_1()
-                .border_color(if on { palette.accent } else { palette.border })
-                .bg(if on { palette.accent } else { palette.panel })
-                .text_color(foreground)
-                .font_weight(if on {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .child(icon_tinted(logo, foreground))
-                .child(div().text_xs().whitespace_nowrap().child(text)),
-        );
-    };
-    add_chip("all", "All".to_string(), total, "scope");
+    let mut ids: Vec<Option<&'static str>> = vec![None];
+    let mut tabs = vec![Tab::new().label(format!("All {}", ui::grouped(total as i64)))];
     for (id, label) in AGENTS {
         let count = counts.get(*id).copied().unwrap_or(0);
         if count > 0 || window.source.as_deref() == Some(*id) {
-            add_chip(id, (*label).to_string(), count, agent_mark(id));
+            ids.push(Some(id));
+            tabs.push(
+                Tab::new()
+                    .label(format!("{label} {}", ui::grouped(count as i64)))
+                    .prefix(div().pl_2().child(ui::agent_icon(id).xsmall())),
+            );
         }
     }
-    div()
-        .id("source-chips")
-        .flex_shrink_0()
-        .px_3()
-        .pb_2()
-        .flex()
-        .gap_2()
-        .overflow_x_scroll()
-        .border_b_1()
-        .border_color(theme().border)
-        .children(chips)
+    let selected = ids
+        .iter()
+        .position(|id| *id == window.source.as_deref())
+        .unwrap_or(0);
+    div().flex_shrink_0().px_3().child(
+        TabBar::new("source-chips")
+            .pill()
+            .small()
+            .menu(true)
+            .selected_index(selected)
+            .children(tabs)
+            .on_click(cx.listener(move |this, index: &usize, _, cx| {
+                this.set_source(ids[*index].map(str::to_string));
+                cx.notify();
+            })),
+    )
 }
 
 /// Why the list has no rows, or what a search that misses is hiding.
@@ -776,51 +759,49 @@ fn session_notice(
     window: &PromptscopeWindow,
     shown: usize,
     cx: &mut Context<PromptscopeWindow>,
-) -> Div {
+) -> Option<Empty> {
     if shown > 0 || (window.busy && window.sessions.is_empty()) {
-        return div();
+        return None;
     }
     let query = window.query.trim();
-    let (text, can_clear) = if window.sessions.is_empty() {
-        (
-            "No sessions on disk yet. Rescan after an agent writes a transcript.".to_string(),
-            false,
-        )
-    } else if !query.is_empty() {
-        (
+    if window.sessions.is_empty() {
+        return Some(empty(
+            "No sessions on disk yet",
+            "Rescan after an agent writes a transcript.",
+        ));
+    }
+    if !query.is_empty() {
+        let notice = empty(
+            "No matching session",
             format!(
-                "No sessions match \u{201c}{}\u{201d}. Search covers title, workspace, id, model, and agent.",
+                "Nothing matches \u{201c}{}\u{201d}. Search covers title, workspace, id, model, and agent.",
                 ui::clip(query, 40)
             ),
-            true,
-        )
-    } else if window.hide_missing_workspaces {
-        (
-            "No sessions left for this filter. Change the source or workspace, or show temporary, subagent, or missing workspaces in Settings."
-                .to_string(),
-            false,
-        )
-    } else {
-        (
-            "No sessions left for this filter. Change the source or workspace, or show temporary and subagent sessions in Settings."
-                .to_string(),
-            false,
-        )
-    };
-    let mut notice = v_stack().px_3().py_2().gap_2().child(awareness(text));
-    if can_clear {
-        notice = notice.child(div().child(quiet_button(
-            "clear-search",
-            "search",
-            "Clear search",
-            cx.listener(|this, _, _, cx| {
-                this.query_input
-                    .update(cx, |input, cx| input.set_text("", cx));
-                this.query.clear();
-                this.refilter();
-                cx.notify();
-            }),
-        )));
+        );
+        return Some(
+            notice.content(
+                EmptyContent::new().child(
+                    Button::new("clear-search")
+                        .small()
+                        .outline()
+                        .label("Clear search")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.query_input
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            this.query.clear();
+                            this.refilter();
+                            cx.notify();
+                        })),
+                ),
+            ),
+        );
     }
-    notice
+    Some(empty(
+        "No sessions for this filter",
+        if window.hide_missing_workspaces {
+            "Change the source or workspace, or show temporary, subagent, or missing workspaces in Settings."
+        } else {
+            "Change the source or workspace, or show temporary and subagent sessions in Settings."
+        },
+    ))
 }
