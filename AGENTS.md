@@ -4,7 +4,7 @@
 
 Promptscope measures how Grok, Kiro, OMP, Pi, Devin, DSH, Claude Code, Codex, Cursor, and Qoder sessions spend their prompt.
 The analyzer is an in-process Rust crate. `go/` is only the self-updater. There is no daemon.
-The window is `promptscope-gpui` in `apps/promptscope-gpui` (own Cargo workspace; shared chrome from `ns-gpui`'s `ns-ui`). `rust/` has no UI.
+The window is `promptscope-gpui` in `apps/promptscope-gpui` (own Cargo workspace; stock GPUI Kit widgets; theme, tray and dev channel from `ns-gpui`'s `ns-ui`; colours only from the Kit theme, `lanes.rs` is the one custom drawing). `rust/` has no UI.
 
 How the crate and the CLI fit together is described in `ARCHITECTURE.md`.
 

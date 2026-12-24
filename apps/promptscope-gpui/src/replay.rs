@@ -11,21 +11,23 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use ely_gpui_component::buttons::{ButtonVariant, IconButton, SegmentedControl};
-use ely_gpui_component::layout::v_stack;
-use ely_gpui_component::lists::VirtualList;
-use ely_gpui_component::media::{MediaControls, PlaybackSpeedControl, Scrubber};
-use ely_gpui_component::primitives::{IconName, Tooltip};
-use ely_gpui_component::theme::ControlSize;
-use gpui::{
-    AnyElement, App, Context, Div, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*, px, relative,
-};
+use gpui::{Context, Div, ParentElement as _, SharedString, Styled as _, div, uniform_list};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
+use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
+use gpui_kit::component::list::ListItem;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::slider::Slider;
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use jiff::{Timestamp, tz::TimeZone};
-use ns_ui::{awareness, button, section_label, skeleton_list, theme, working_row};
 
+use crate::lanes::{self, Lane, Mark};
 use crate::scan::{Digest, Session};
-use crate::{AGENTS, Analysis, PromptscopeWindow, Trail, count, took, ui};
+use crate::{AGENTS, Analysis, PromptscopeWindow, Trail, count, took, ui, views};
 
 /// Real seconds one pass over the window takes at 1×.
 const PASS_SECS: f64 = 60.0;
@@ -38,16 +40,8 @@ const WORKSPACE_LANES: usize = 8;
 /// Session dots within a lane may occupy this many sub-rows before they
 /// overlap again.
 const SUB_ROWS: usize = 3;
-/// One lane's height. Three dot slots fit inside it.
-const LANE_HEIGHT: f32 = 30.0;
-/// Width of the lane name column.
-const LANE_LABEL_W: f32 = 132.0;
-/// Height of a lane's label when it sits above its track.
-const LANE_LABEL_H: f32 = 20.0;
-/// Probe slot of the timeline's track column.
-const AXIS_SLOT: &str = "promptscope-replay-axis";
-/// Height of the scrolling feed.
-const FEED_H: f32 = 250.0;
+/// Playback speeds the control offers.
+const SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
 /// The windows the range control offers: `(value, label, seconds)`.
 pub const RANGES: [(&str, &str, f64); 3] = [
@@ -64,10 +58,10 @@ pub fn range_secs(value: &str) -> f64 {
         .map_or(24.0 * 3600.0, |(.., secs)| *secs)
 }
 
-/// Whether the speed control offers this value. It panics on anything else.
+/// Whether the speed control offers this value.
 #[cfg(any(test, feature = "devtools"))]
 pub fn supports_speed(speed: f32) -> bool {
-    ely_gpui_component::media::SPEEDS.contains(&speed)
+    SPEEDS.contains(&speed)
 }
 
 fn range_label(value: &str) -> &'static str {
@@ -254,8 +248,8 @@ impl ReplayReport {
     }
 }
 
-/// A lane on the time axis.
-struct Lane {
+/// The sessions of one lane.
+struct Group {
     label: String,
     color: usize,
     /// Indexes into `sessions`, newest first.
@@ -289,17 +283,6 @@ fn clock(seconds: f64) -> String {
 }
 
 /// A clock on the axis: the hour for a short window, the day for a long one.
-/// How many gaps the time axis is cut into: as many of 4, 2 or 1 as leave the
-/// labels, `chars` long each, apart.
-fn axis_steps(width: Option<f32>, chars: usize) -> usize {
-    let label = chars as f32 * 7.5 + 12.;
-    let Some(width) = width else { return 1 };
-    [4, 2]
-        .into_iter()
-        .find(|steps| (*steps as f32 + 1.) * label <= width)
-        .unwrap_or(1)
-}
-
 fn tick(seconds: f64, range: &str) -> String {
     let format = if range == "6h" {
         "%H:%M"
@@ -372,7 +355,7 @@ fn digest_brief(digest: Option<&Digest>) -> String {
 }
 
 /// Lanes for the time axis, derived from the sessions actually in the window.
-fn lanes(window: &PromptscopeWindow, indexes: &[usize]) -> Vec<Lane> {
+fn lanes(window: &PromptscopeWindow, indexes: &[usize]) -> Vec<Group> {
     if window.replay_group.as_ref() == "workspace" {
         let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
         for &index in indexes {
@@ -389,11 +372,11 @@ fn lanes(window: &PromptscopeWindow, indexes: &[usize]) -> Vec<Lane> {
                 .cmp(&left.1.len())
                 .then_with(|| left.0.cmp(right.0))
         });
-        let mut lanes: Vec<Lane> = groups
+        let mut lanes: Vec<Group> = groups
             .iter()
             .take(WORKSPACE_LANES)
             .enumerate()
-            .map(|(ix, (cwd, indexes))| Lane {
+            .map(|(ix, (cwd, indexes))| Group {
                 label: format!("{} · {}", workspace_name(cwd), indexes.len()),
                 color: ix,
                 indexes: indexes.clone(),
@@ -405,7 +388,7 @@ fn lanes(window: &PromptscopeWindow, indexes: &[usize]) -> Vec<Lane> {
             .flat_map(|(_, indexes)| indexes.iter().copied())
             .collect();
         if !rest.is_empty() {
-            lanes.push(Lane {
+            lanes.push(Group {
                 label: format!("Other · {}", rest.len()),
                 color: AGENTS.len(),
                 indexes: rest,
@@ -413,7 +396,7 @@ fn lanes(window: &PromptscopeWindow, indexes: &[usize]) -> Vec<Lane> {
         }
         return lanes;
     }
-    let mut lanes: Vec<Lane> = AGENTS
+    let mut lanes: Vec<Group> = AGENTS
         .iter()
         .enumerate()
         .filter_map(|(ix, (id, label))| {
@@ -422,7 +405,7 @@ fn lanes(window: &PromptscopeWindow, indexes: &[usize]) -> Vec<Lane> {
                 .copied()
                 .filter(|&index| window.sessions[index].source == *id)
                 .collect();
-            (!indexes.is_empty()).then(|| Lane {
+            (!indexes.is_empty()).then(|| Group {
                 label: format!("{} · {}", label, indexes.len()),
                 color: ix,
                 indexes,
@@ -439,7 +422,7 @@ fn lanes(window: &PromptscopeWindow, indexes: &[usize]) -> Vec<Lane> {
         })
         .collect();
     if !other.is_empty() {
-        lanes.push(Lane {
+        lanes.push(Group {
             label: format!("Other · {}", other.len()),
             color: AGENTS.len(),
             indexes: other,
@@ -522,13 +505,75 @@ fn dot_tip(
     lines.join("\n")
 }
 
+fn replay_controls(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> Div {
+    let step = |id: &'static str, icon: IconName, tip: &'static str| {
+        Button::new(id).small().ghost().icon(icon).tooltip(tip)
+    };
+    let playing = window.replay_playing;
+    let speed = window.replay_speed;
+    let entity = cx.entity();
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap_2()
+        .child(
+            step("replay-back", IconName::SkipBack, "Previous session")
+                .on_click(cx.listener(|this, _, _, cx| this.jump_replay_session(-1, cx))),
+        )
+        .child(
+            step(
+                "replay-play",
+                if playing {
+                    IconName::Pause
+                } else {
+                    IconName::Play
+                },
+                if playing { "Pause" } else { "Play" },
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.set_replay_playing(!playing, cx))),
+        )
+        .child(
+            step("replay-forward", IconName::SkipForward, "Next session")
+                .on_click(cx.listener(|this, _, _, cx| this.jump_replay_session(1, cx))),
+        )
+        .child(
+            Button::new("replay-speed")
+                .small()
+                .outline()
+                .label(format!("{speed}×"))
+                .dropdown_caret(true)
+                .tooltip("Playback speed")
+                .dropdown_menu(move |menu, _, _| {
+                    SPEEDS.iter().fold(menu, |menu, &next| {
+                        let entity = entity.clone();
+                        menu.item(
+                            PopupMenuItem::new(format!("{next}×"))
+                                .checked(next == speed)
+                                .on_click(move |_, _, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        this.replay_speed = next;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                    })
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_48()
+                .child(Slider::new(&window.replay_slider).accessibility_label("Replay position")),
+        )
+}
+
 /// The replay screen.
 pub fn view(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> Div {
-    let theme = theme();
-    let body = v_stack().w_full().flex_1().min_h(px(0.)).gap_3();
+    let body = v_flex().w_full().gap_3();
     let Some(span) = window.replay_window() else {
-        return body.child(awareness(
-            "No session with a clock to replay. Rescan, or change the source filter.",
+        return body.child(views::empty(
+            "Nothing to replay",
+            "No session with a clock. Rescan, or change the source filter.",
         ));
     };
     let length = span.span();
@@ -545,39 +590,36 @@ pub fn view(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> 
     let label = range_label(&window.replay_range);
 
     // Header: the range, the grouping, the clock, and what the cursor has met.
-    let range_entity = cx.entity().clone();
-    let group_entity = cx.entity().clone();
-    let range_control = RANGES
-        .iter()
-        .fold(
-            SegmentedControl::new("replay-range", window.replay_range.clone())
-                .size(ControlSize::Sm),
-            |control, (id, label, _)| control.segment(*id, *label, None),
+    let range_control = TabBar::new("replay-range")
+        .segmented()
+        .small()
+        .selected_index(
+            RANGES
+                .iter()
+                .position(|(id, ..)| *id == window.replay_range.as_ref())
+                .unwrap_or(1),
         )
-        .on_change(move |value, _, cx| {
-            let value = value.clone();
-            range_entity.update(cx, |this, cx| {
-                this.replay_range = value;
-                this.refresh_replay_window();
-                this.replay_at = 0.0;
-                this.replay_selected = None;
-                this.replay_loading = None;
-                this.replay_error.clear();
-                this.set_replay_playing(false, cx);
-                cx.notify();
-            });
-        });
-    let group_control = SegmentedControl::new("replay-group", window.replay_group.clone())
-        .size(ControlSize::Sm)
-        .segment("agent", "Agent", None)
-        .segment("workspace", "Workspace", None)
-        .on_change(move |value, _, cx| {
-            let value = value.clone();
-            group_entity.update(cx, |this, cx| {
-                this.replay_group = value;
-                cx.notify();
-            });
-        });
+        .children(RANGES.iter().map(|(_, label, _)| Tab::new().label(*label)))
+        .on_click(cx.listener(|this, index: &usize, _, cx| {
+            this.replay_range = RANGES[*index].0.into();
+            this.refresh_replay_window();
+            this.replay_at = 0.0;
+            this.replay_selected = None;
+            this.replay_loading = None;
+            this.replay_error.clear();
+            this.set_replay_playing(false, cx);
+            cx.notify();
+        }));
+    let group_control = TabBar::new("replay-group")
+        .segmented()
+        .small()
+        .selected_index(usize::from(window.replay_group.as_ref() == "workspace"))
+        .child(Tab::new().label("Agent"))
+        .child(Tab::new().label("Workspace"))
+        .on_click(cx.listener(|this, index: &usize, _, cx| {
+            this.replay_group = if *index == 0 { "agent" } else { "workspace" }.into();
+            cx.notify();
+        }));
     let agents: HashSet<&str> = reached
         .iter()
         .map(|&index| window.sessions[index].source.as_str())
@@ -597,143 +639,83 @@ pub fn view(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> 
     } else {
         format!("{} into the {label} window", took((at * 1000.0) as i64))
     };
-    let header = div()
-        .flex()
+    let header = h_flex()
         .flex_wrap()
-        .items_center()
         .gap_3()
         .child(range_control)
         .child(group_control)
-        .child(
-            div()
-                .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme.text)
-                .child(clock(cursor)),
-        );
-    let stats = ui::stat_line(vec![
-        (
-            format!("{} / {}", reached.len(), span.indexes.len()),
-            "sessions reached".to_string(),
-        ),
-        (
-            format!("~{}", ui::tokens(reached_bytes)),
-            "tokens".to_string(),
-        ),
-        (agents.len().to_string(), "agents".to_string()),
-        (workspaces.len().to_string(), "workspaces".to_string()),
-    ]);
-    let caption = awareness(format!(
-        "{}{}",
-        at_text,
-        if capped {
-            format!(
-                " · the timeline draws the newest {TIMELINE_CAP}; the feed keeps every reached session"
-            )
-        } else {
-            String::new()
-        }
-    ));
-
-    // Transport. Back and Forward move by session, not by a slice of the window.
-    let (play, back, forward, seek, speed) = (
-        cx.entity().clone(),
-        cx.entity().clone(),
-        cx.entity().clone(),
-        cx.entity().clone(),
-        cx.entity().clone(),
+        .child(div().font_semibold().child(clock(cursor)));
+    let stats = ui::stat_line(
+        vec![
+            (
+                format!("{} / {}", reached.len(), span.indexes.len()),
+                "sessions reached".to_string(),
+            ),
+            (
+                format!("~{}", ui::tokens(reached_bytes)),
+                "tokens".to_string(),
+            ),
+            (agents.len().to_string(), "agents".to_string()),
+            (workspaces.len().to_string(), "workspaces".to_string()),
+        ],
+        cx,
     );
-    let controls = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_3()
-        .child(
-            MediaControls::new("replay-controls", window.replay_playing)
-                .on_play(move |on, _, cx| {
-                    play.update(cx, |this, cx| this.set_replay_playing(on, cx));
-                })
-                .on_back(move |_, cx| {
-                    back.update(cx, |this, cx| this.jump_replay_session(-1, cx));
-                })
-                .on_forward(move |_, cx| {
-                    forward.update(cx, |this, cx| this.jump_replay_session(1, cx));
-                }),
-        )
-        .child(
-            PlaybackSpeedControl::new("replay-speed", window.replay_speed).on_change(
-                move |next, _, cx| {
-                    speed.update(cx, |this, cx| {
-                        this.replay_speed = next;
-                        cx.notify();
-                    });
-                },
-            ),
-        )
-        .child(
-            div().flex_1().min_w(px(200.)).child(
-                Scrubber::new(
-                    "replay-scrubber",
-                    Duration::from_secs_f64(length),
-                    Duration::from_secs_f64(at),
+    let caption = ui::note(
+        format!(
+            "{}{}",
+            at_text,
+            if capped {
+                format!(
+                    " · the timeline draws the newest {TIMELINE_CAP} of {}; the feed keeps every reached session",
+                    span.indexes.len()
                 )
-                .on_seek(move |time, _, cx| {
-                    seek.update(cx, |this, cx| {
-                        this.set_replay_playing(false, cx);
-                        this.replay_at = time.as_secs_f64();
-                        cx.notify();
-                    });
-                }),
-            ),
-        );
+            } else {
+                String::new()
+            }
+        ),
+        cx,
+    );
 
     let page = body
         .child(header)
         .child(stats)
         .child(caption)
-        .child(controls);
+        .child(replay_controls(window, cx));
     if span.indexes.is_empty() {
-        return page.child(awareness(format!(
-            "No sessions in the last {label}. Pick a wider range or change the filter."
-        )));
+        return page.child(views::empty(
+            "No sessions in this window",
+            format!("Nothing in the last {label}. Pick a wider range or change the filter."),
+        ));
     }
 
+    // Below this the feed goes under the timeline instead of beside it.
+    let stacked = window.content_width < 760.;
     let timeline = timeline(window, &ranged, cursor, span.as_ref(), cx);
-    let feed = feed(window, &reached, cx);
+    let feed = feed(&reached, cx);
     let analysis = analysis_panel(window, cx);
-    let panes = if window.narrow {
-        v_stack()
-            .w_full()
-            .gap_3()
-            .child(timeline)
-            .child(analysis)
-            .child(feed)
+    if stacked {
+        page.child(timeline).child(analysis).child(feed)
     } else {
-        let left = v_stack()
-            .flex_1()
-            .min_w(px(0.))
-            .gap_3()
-            .child(timeline)
-            .child(analysis);
-        let rail = v_stack().w(px(360.)).flex_shrink_0().child(feed);
-        v_stack()
-            .w_full()
-            .flex()
-            .flex_row()
-            .items_start()
-            .gap_3()
-            .child(left)
-            .child(rail)
-    };
-    page.child(panes).children(capped.then(|| {
-        awareness(format!(
-            "The timeline shows the {TIMELINE_CAP} newest of {} sessions in this window. The feed still lists every session the cursor has reached.",
-            span.indexes.len()
-        ))
-    }))
+        page.child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap_3()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_3()
+                        .child(timeline)
+                        .child(analysis),
+                )
+                .child(div().w_80().flex_shrink_0().child(feed)),
+        )
+    }
 }
 
-/// The time axis: a label column, one track per lane, a cursor, and ticks.
+/// The time axis: one lane per agent or workspace, a dot per session, the
+/// cursor, and ticks.
 fn timeline(
     window: &PromptscopeWindow,
     indexes: &[usize],
@@ -741,303 +723,173 @@ fn timeline(
     span: &ReplayWindow,
     cx: &mut Context<PromptscopeWindow>,
 ) -> Div {
-    let palette = theme();
     let length = span.span();
     // A narrow page has no room for a label column beside the track, so each
     // label goes on its own line above it.
-    let stacked = window.narrow;
-    let cursor_share = (((cursor - span.start) / length) as f32).clamp(0.0, 0.998);
-    let lanes = lanes(window, indexes);
-    let mut labels = v_stack().w(px(LANE_LABEL_W)).flex_shrink_0();
-    let mut tracks = v_stack().w_full().min_w(px(0.)).relative();
-    for (lane_ix, lane) in lanes.iter().enumerate() {
-        let label = div()
-            .h(px(if stacked { LANE_LABEL_H } else { LANE_HEIGHT }))
-            .px_1()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .text_xs()
-            .child(
-                div()
-                    .size(px(6.))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(ui::series(lane.color)),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("replay-lane-{lane_ix}")))
-                    .min_w(px(0.))
-                    .truncate()
-                    .text_color(palette.muted)
-                    .tooltip(Tooltip::text(lane.label.clone()))
-                    .child(lane.label.clone()),
-            );
-        if stacked {
-            tracks = tracks.child(label);
-        } else {
-            labels = labels.child(label);
-        }
-        let mut track = div()
-            .relative()
-            .w_full()
-            .h(px(LANE_HEIGHT))
-            .border_b_1()
-            .border_color(palette.border.opacity(0.35));
-        for share in [0.25_f32, 0.5, 0.75] {
-            track = track.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(relative(share))
-                    .w(px(1.))
-                    .bg(palette.border.opacity(0.22)),
-            );
-        }
-        for (index, share, slot) in place(&lane.indexes, &window.sessions, span.start, length) {
-            let session = &window.sessions[index];
-            let reached = session.updated <= cursor;
-            let selected = window
-                .replay_selected
-                .as_deref()
-                .is_some_and(|id| id == session.id);
-            let id = session.id.clone();
-            let entity = cx.entity().clone();
-            let tip = dot_tip(
-                window,
-                session,
-                reached,
-                window.replay_reports.get(&session.id),
-                &window.replay_range,
-            );
-            let size = if selected { 10. } else { 7. };
-            let share = share.min(0.998);
-            let mut dot = div()
-                .id(SharedString::from(format!("replay-dot-{id}")))
-                .absolute()
-                .left(relative(share))
-                // The later the session, the more of the dot sits left of its
-                // time, so the newest one stays inside the track.
-                .ml(px(-size * share))
-                .top(px(4.0 + slot as f32 * 8.0))
-                .size(px(size))
-                .rounded_full()
-                .cursor_pointer()
-                .tooltip(Tooltip::text(tip))
-                .bg(if reached {
-                    ui::series(lane.color)
-                } else {
-                    palette.muted.opacity(0.45)
-                })
-                .on_click(move |_, _, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.select_replay_session(id.clone(), true, cx);
-                    });
-                });
-            if selected {
-                dot = dot.border_1().border_color(palette.text);
-            }
-            track = track.child(dot);
-        }
-        tracks = tracks.child(track);
+    let stacked = window.content_width < 600.;
+    let muted = cx.theme().muted_foreground.opacity(0.45);
+    let mut tracks = Vec::new();
+    for group in lanes(window, indexes) {
+        let color = ui::series(group.color, cx);
+        let marks = place(&group.indexes, &window.sessions, span.start, length)
+            .into_iter()
+            .map(|(index, share, slot)| {
+                let session = &window.sessions[index];
+                let reached = session.updated <= cursor;
+                Mark {
+                    key: index,
+                    from: share,
+                    to: None,
+                    slot,
+                    color: if reached { color } else { muted },
+                    selected: window
+                        .replay_selected
+                        .as_deref()
+                        .is_some_and(|id| id == session.id),
+                    tip: dot_tip(
+                        window,
+                        session,
+                        reached,
+                        window.replay_reports.get(&session.id),
+                        &window.replay_range,
+                    ),
+                }
+            })
+            .collect();
+        tracks.push(Lane {
+            label: group.label,
+            color,
+            marks,
+        });
     }
-    tracks = tracks.child(
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(relative(cursor_share))
-            .w(px(1.))
-            .bg(palette.accent.opacity(0.9)),
-    );
     let at = |share: f64| tick(span.start + length * share, &window.replay_range);
-    let steps = axis_steps(ns_ui::probed_width(AXIS_SLOT), at(0.).chars().count());
-    let times: Vec<String> = (0..=steps)
+    let room = window.content_width - if stacked { 32. } else { 320. + 180. };
+    let steps = lanes::axis_steps(room, at(0.).chars().count());
+    let axis = (0..=steps)
         .map(|step| at(step as f64 / steps as f64))
         .collect();
-    let axis = div()
-        .flex()
-        .justify_between()
-        .pt_1()
-        .text_xs()
-        .text_color(palette.muted)
-        .children(times.into_iter().map(|time| div().flex_none().child(time)));
-    let track_col = v_stack()
-        .relative()
-        .flex_1()
-        .min_w(px(0.))
-        .child(ns_ui::width_probe(AXIS_SLOT))
-        .child(tracks)
-        .child(axis);
-    div()
-        .w_full()
-        .min_w(px(0.))
-        .flex()
-        .items_start()
-        .gap_3()
-        .children((!stacked).then_some(labels))
-        .child(track_col)
-}
-
-/// One feed row, flattened so the virtual list does not borrow the window.
-#[derive(Clone)]
-struct FeedRow {
-    id: String,
-    title: String,
-    source: String,
-    brief: String,
-    at: String,
-    color: usize,
-    selected: bool,
+    let entity = cx.entity();
+    lanes::view(
+        "replay",
+        tracks,
+        Some((((cursor - span.start) / length) as f32).clamp(0.0, 0.998)),
+        axis,
+        stacked,
+        Rc::new(move |index, _, cx| {
+            entity.update(cx, |this, cx| {
+                if let Some(id) = this.sessions.get(index).map(|session| session.id.clone()) {
+                    this.select_replay_session(id, true, cx);
+                }
+            });
+        }),
+        cx,
+    )
 }
 
 /// Everything the cursor has reached, newest first, in a virtual list.
-fn feed(window: &PromptscopeWindow, reached: &[usize], cx: &mut Context<PromptscopeWindow>) -> Div {
-    let palette = theme();
-    let selected = window.replay_selected.clone();
-    let rows: Vec<FeedRow> = reached
-        .iter()
-        .map(|&index| {
-            let session = &window.sessions[index];
-            let mut brief = vec![workspace_name(&session.cwd)];
-            let digest = digest_brief(window.digests.get(&session.id));
-            if !digest.is_empty() {
-                brief.push(digest);
-            }
-            if let Some(report) = window.replay_reports.get(&session.id) {
-                brief.push(format!(
-                    "{} · {}",
-                    ui::plural(report.turns.max(0) as usize, "turn"),
-                    ui::plural(report.tools, "tool call")
-                ));
-            }
-            FeedRow {
-                id: session.id.clone(),
-                title: short(&ui::display_title(session).0, 64),
-                source: agent_label(&session.source).to_string(),
-                brief: brief.join(" · "),
-                at: clock(session.updated),
-                color: agent_group(&session.source),
-                selected: selected.as_deref() == Some(session.id.as_str()),
-            }
-        })
-        .collect();
-    let count = rows.len();
-    let mut panel = v_stack().w_full().flex_shrink_0().gap_1().child(
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(section_label("What is happening"))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(palette.muted)
-                    .child(format!("{count} reached")),
-            ),
-    );
-    if rows.is_empty() {
-        return panel
-            .child(awareness(
-                "Nothing yet at this point. Press play or drag the scrubber.",
-            ))
-            .child(awareness(
-                "Every row here is a session the cursor has reached; pick one to read its report.",
-            ));
+fn feed(reached: &[usize], cx: &mut Context<PromptscopeWindow>) -> Div {
+    let count = reached.len();
+    let panel = v_flex()
+        .w_full()
+        .gap_1()
+        .child(ui::heading("What is happening"))
+        .child(ui::note(format!("{count} reached"), cx));
+    if count == 0 {
+        return panel.child(ui::note(
+            "Nothing yet at this point. Press play or drag the scrubber.",
+            cx,
+        ));
     }
-    let rows = Rc::new(rows);
-    let entity = cx.entity().clone();
-    let row = move |ix: usize, _: &mut Window, _cx: &mut App| -> AnyElement {
-        let data = rows[ix].clone();
-        let palette = theme();
-        let picked = data.selected;
-        let click_id = data.id.clone();
-        let open_entity = entity.clone();
-        let tip = format!(
-            "Analyze this session and move the clock to {}\n{}",
-            data.at, data.brief
-        );
-        div()
-            .id(SharedString::from(format!("replay-feed-{}", data.id)))
-            .w_full()
-            .px_2()
-            .py_1p5()
-            .rounded_md()
-            .flex()
-            .flex_col()
-            .gap_0p5()
-            .cursor_pointer()
-            .when(picked, |row| row.bg(palette.selected))
-            .hover(|style| style.bg(palette.hover))
-            .tooltip(Tooltip::text(tip))
-            .on_click(move |_, _, cx| {
-                open_entity.update(cx, |this, cx| {
-                    this.select_replay_session(click_id.clone(), true, cx);
-                });
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .text_xs()
-                    .text_color(palette.muted)
-                    .child(
-                        div()
-                            .size(px(6.))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(ui::series(data.color)),
-                    )
-                    .child(data.source)
-                    .child(div().flex_1())
-                    .child(data.at),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .truncate()
-                    .text_color(palette.text)
-                    .child(data.title),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .truncate()
-                    .text_color(palette.muted)
-                    .child(data.brief),
-            )
-            .into_any_element()
-    };
-    panel = panel.child(
-        VirtualList::new("replay-feed", count, row)
-            .w_full()
-            .h(px(FEED_H)),
-    );
-    panel.child(awareness(
+    let rows: Rc<Vec<usize>> = Rc::new(reached.to_vec());
+    let list = uniform_list(
+        "replay-feed",
+        count,
+        cx.processor(
+            move |this: &mut PromptscopeWindow, range: std::ops::Range<usize>, _, cx| {
+                let muted = cx.theme().muted_foreground;
+                range
+                    .filter_map(|row| {
+                        let &index = rows.get(row)?;
+                        let session = this.sessions.get(index)?;
+                        let mut brief = vec![workspace_name(&session.cwd)];
+                        let digest = digest_brief(this.digests.get(&session.id));
+                        if !digest.is_empty() {
+                            brief.push(digest);
+                        }
+                        if let Some(report) = this.replay_reports.get(&session.id) {
+                            brief.push(format!(
+                                "{} · {}",
+                                ui::plural(report.turns.max(0) as usize, "turn"),
+                                ui::plural(report.tools, "tool call")
+                            ));
+                        }
+                        let id = session.id.clone();
+                        let picked = this.replay_selected.as_deref() == Some(id.as_str());
+                        let color = ui::series(agent_group(&session.source), cx);
+                        Some(
+                            ListItem::new(SharedString::from(format!("replay-feed-{id}")))
+                                .w_full()
+                                .selected(picked)
+                                .accessibility_label(format!(
+                                    "{}, {}",
+                                    ui::display_title(session).0,
+                                    clock(session.updated)
+                                ))
+                                .child(
+                                    v_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .child(
+                                            h_flex()
+                                                .gap_1p5()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .child(div().size_1p5().rounded_full().bg(color))
+                                                .child(agent_label(&session.source).to_string())
+                                                .child(div().flex_1())
+                                                .child(clock(session.updated)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .truncate()
+                                                .text_sm()
+                                                .child(ui::display_title(session).0),
+                                        )
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .child(brief.join(" · ")),
+                                        ),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.select_replay_session(id.clone(), true, cx);
+                                })),
+                        )
+                    })
+                    .collect()
+            },
+        ),
+    )
+    .w_full()
+    .h_64();
+    panel.child(list).child(ui::note(
         "Playback adds rows as the cursor moves. Click one to analyze it.",
+        cx,
     ))
 }
 
 /// The selected session's report, reduced to the figures that fit here.
-fn analysis_panel(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> Div {
-    let palette = theme();
-    let mut panel = v_stack()
-        .w_full()
-        .p_3()
-        .gap_2()
-        .rounded_lg()
-        .bg(palette.panel)
-        .border_1()
-        .border_color(palette.border);
+fn analysis_panel(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> GroupBox {
+    let panel = GroupBox::new().outline().title("Session analysis");
     let Some(id) = window.replay_selected.clone() else {
-        return panel
-            .child(section_label("Session analysis"))
-            .child(awareness(
-                "Pick a dot or a feed row. The panel reads promptscope report for that one session; the feed keeps the cheap digest facts.",
-            ));
+        return panel.child(ui::note(
+            "Pick a dot or a feed row. The panel reads promptscope report for that one session; the feed keeps the cheap digest facts.",
+            cx,
+        ));
     };
     let Some(session) = window
         .sessions
@@ -1045,15 +897,15 @@ fn analysis_panel(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow
         .find(|session| session.id == id)
         .cloned()
     else {
-        return panel
-            .child(section_label("Session analysis"))
-            .child(awareness(
-                "That session is no longer in the library. Rescan.",
-            ));
+        return panel.child(ui::note(
+            "That session is no longer in the library. Rescan.",
+            cx,
+        ));
     };
-    let close = IconButton::new("replay-analysis-close", IconName::X)
-        .variant(ButtonVariant::Ghost)
-        .size(ControlSize::Sm)
+    let close = Button::new("replay-analysis-close")
+        .small()
+        .ghost()
+        .icon(IconName::X)
         .tooltip("Close the analysis panel")
         .on_click(cx.listener(|this, _, _, cx| {
             this.replay_selected = None;
@@ -1061,104 +913,81 @@ fn analysis_panel(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow
             this.replay_error.clear();
             cx.notify();
         }));
-    panel = panel.child(
-        div()
-            .flex()
-            .items_center()
-            .child(section_label("Session analysis"))
-            .child(div().flex_1())
-            .child(close),
-    );
-    let (title, dim) = ui::display_title(&session);
-    let mut title_row = div()
-        .text_sm()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(palette.text)
-        .child(short(&title, 52));
-    if dim {
-        title_row = title_row.text_color(palette.muted);
-    }
-    panel = panel
-        .child(title_row)
-        .child(div().text_xs().text_color(palette.muted).child(format!(
-            "{} · {}",
-            agent_label(&session.source),
-            workspace_name(&session.cwd)
-        )))
-        .child(div().text_xs().text_color(palette.muted).child(format!(
-            "Active {} · ~{} tokens in the transcript",
-            ui::when(session.updated),
-            ui::tokens(session.bytes as i64)
-        )));
+    let (title, _) = ui::display_title(&session);
+    let mut panel = panel
+        .child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_semibold()
+                        .child(title),
+                )
+                .child(close),
+        )
+        .child(ui::note(
+            format!(
+                "{} · {}",
+                agent_label(&session.source),
+                workspace_name(&session.cwd)
+            ),
+            cx,
+        ))
+        .child(ui::note(
+            format!(
+                "Active {} · ~{} tokens in the transcript",
+                ui::when(session.updated),
+                ui::tokens(session.bytes as i64)
+            ),
+            cx,
+        ));
     let facts = digest_facts(window.digests.get(&session.id));
     if !facts.is_empty() {
-        panel = panel.child(ui::stat_line(facts));
+        panel = panel.child(ui::stat_line(facts, cx));
     }
     let loading = window.replay_loading.as_deref() == Some(session.id.as_str());
     if loading {
-        panel = panel
-            .child(working_row(
-                "replay-analysis-wait",
-                "Reading promptscope report…",
-            ))
-            .child(skeleton_list("replay-analysis-skeleton", 4));
+        panel = panel.child(views::loading("Reading promptscope report…", 4));
     } else if let Some(report) = window.replay_reports.get(&session.id) {
-        panel = panel.child(report_body(report));
+        panel = panel.child(report_body(report, cx));
     } else if !window.replay_error.is_empty() {
-        panel = panel.child(awareness(format!(
-            "Could not read this session: {}",
-            window.replay_error
-        )));
+        panel = panel.child(
+            Alert::error("replay-error", window.replay_error.clone())
+                .title("Could not read this session"),
+        );
     }
     let open_id = session.id.clone();
-    panel.child(div().flex().pt_1().child(button(
-        "replay-open-session",
-        "reveal",
-        "Open session",
-        cx.listener(move |this, _, _, cx| this.open(open_id.clone(), cx)),
-    )))
+    panel.child(
+        h_flex().child(
+            Button::new("replay-open-session")
+                .small()
+                .primary()
+                .label("Open session")
+                .on_click(cx.listener(move |this, _, _, cx| this.open(open_id.clone(), cx))),
+        ),
+    )
 }
 
-fn report_body(report: &ReplayReport) -> Div {
-    let palette = theme();
-    let mut body = v_stack().w_full().gap_2();
+fn report_body(report: &ReplayReport, cx: &gpui::App) -> Div {
+    let count_of = |n: usize, one: &str, many: &str| {
+        (
+            ui::grouped(n as i64),
+            if n == 1 { one } else { many }.to_string(),
+        )
+    };
     let mut first = vec![
-        (
-            ui::grouped(report.turns),
-            if report.turns == 1 { "turn" } else { "turns" }.to_string(),
-        ),
-        (
-            ui::grouped(report.events as i64),
-            if report.events == 1 {
-                "event"
-            } else {
-                "events"
-            }
-            .to_string(),
-        ),
-        (
-            ui::grouped(report.tools as i64),
-            if report.tools == 1 {
-                "tool call"
-            } else {
-                "tool calls"
-            }
-            .to_string(),
-        ),
+        count_of(report.turns.max(0) as usize, "turn", "turns"),
+        count_of(report.events, "event", "events"),
+        count_of(report.tools, "tool call", "tool calls"),
         (ui::grouped(report.failed as i64), "failed".to_string()),
     ];
     if report.compactions > 0 {
-        first.push((
-            ui::grouped(report.compactions as i64),
-            if report.compactions == 1 {
-                "compaction"
-            } else {
-                "compactions"
-            }
-            .to_string(),
-        ));
+        first.push(count_of(report.compactions, "compaction", "compactions"));
     }
-    body = body.child(ui::stat_line(first));
+    let mut body = v_flex().w_full().gap_2().child(ui::stat_line(first, cx));
     let mut second = Vec::new();
     if report.span_ms > 0 {
         second.push((span_text(report.span_ms), "active span".to_string()));
@@ -1176,132 +1005,72 @@ fn report_body(report: &ReplayReport) -> Div {
         second.push((format!("{percent:.0}%"), "context".to_string()));
     }
     if !second.is_empty() {
-        body = body.child(ui::stat_line(second));
+        body = body.child(ui::stat_line(second, cx));
     }
     if !report.transcript.is_empty() {
         body = body
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(palette.muted)
-                    .child("Transcript by kind"),
-            )
+            .child(ui::note("Transcript by kind", cx))
             .child(ui::breakdown(
                 "replay-transcript",
                 &report.transcript,
                 4,
                 ui::tokens,
                 ui::exact_tokens,
+                cx,
             ));
     }
     if !report.heavy.is_empty() {
         body = body.child(ranked(
             "Heaviest tools",
-            &report
+            report
                 .heavy
                 .iter()
-                .map(|(name, bytes)| (name.clone(), ui::tokens(*bytes)))
-                .collect::<Vec<_>>(),
+                .map(|(name, bytes)| (name.clone(), ui::tokens(*bytes))),
         ));
     }
     if !report.skills.is_empty() {
         body = body.child(ranked(
             "Skills in the catalog",
-            &report
-                .skills
-                .iter()
-                .map(|(name, bytes, reads)| {
-                    let value = if *reads > 0 {
-                        format!("{} · {} reads", ui::tokens(*bytes), reads)
-                    } else {
-                        ui::tokens(*bytes)
-                    };
-                    (name.clone(), value)
-                })
-                .collect::<Vec<_>>(),
+            report.skills.iter().map(|(name, bytes, reads)| {
+                let value = if *reads > 0 {
+                    format!("{} · {} reads", ui::tokens(*bytes), reads)
+                } else {
+                    ui::tokens(*bytes)
+                };
+                (name.clone(), value)
+            }),
         ));
     }
     if !report.mcp.is_empty() {
         body = body.child(ranked(
             "MCP servers",
-            &report
+            report
                 .mcp
                 .iter()
-                .map(|(name, bytes)| (name.clone(), ui::tokens(*bytes)))
-                .collect::<Vec<_>>(),
+                .map(|(name, bytes)| (name.clone(), ui::tokens(*bytes))),
         ));
     }
     if let Some(note) = report.notes.first() {
-        body = body.child(
-            div()
-                .id("replay-analysis-note")
-                .text_xs()
-                .text_color(palette.muted)
-                .tooltip(Tooltip::text(report.notes.join("\n")))
-                .child(format!("Note · {}", short(note, 140))),
-        );
+        body = body.child(ui::tip(
+            "replay-analysis-note",
+            report.notes.join("\n"),
+            ui::note(format!("Note · {}", short(note, 140)), cx),
+        ));
     }
     body
 }
 
-fn ranked(title: &str, rows: &[(String, String)]) -> Div {
-    let palette = theme();
-    let mut body = v_stack().w_full().gap_1();
-    body = body.child(
-        div()
-            .text_xs()
-            .text_color(palette.muted)
-            .child(title.to_string()),
-    );
-    for (name, value) in rows {
-        body = body.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_xs()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_color(palette.text)
-                        .child(name.clone()),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(palette.muted)
-                        .child(value.clone()),
-                ),
-        );
-    }
-    body
+fn ranked(title: &'static str, rows: impl Iterator<Item = (String, String)>) -> Div {
+    v_flex().w_full().gap_1().child(ui::heading(title)).child(
+        DescriptionList::horizontal()
+            .columns(1)
+            .children(rows.map(|(name, value)| DescriptionItem::new(name).value(value))),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_axis_never_draws_more_labels_than_fit() {
-        // "Dec 24 09:00" is 12 characters, the 6-hour range's "09:00" is 5.
-        for chars in [5, 12] {
-            let label = chars as f32 * 7.5;
-            let mut last = 0;
-            for width in 230..1600 {
-                let steps = axis_steps(Some(width as f32), chars);
-                assert!(
-                    (steps + 1) as f32 * label <= width as f32,
-                    "{chars} at {width}"
-                );
-                assert!(steps >= last, "a wider axis keeps its labels");
-                last = steps;
-            }
-            assert_eq!(last, 4);
-        }
-        assert_eq!(axis_steps(None, 12), 1);
-    }
 
     #[test]
     fn ranges_map_to_seconds_and_labels() {

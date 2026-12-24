@@ -20,6 +20,9 @@ pub struct AppSettings {
     /// Drop workspace folders that are no longer on disk from the library.
     #[serde(default)]
     pub hide_missing_workspaces: bool,
+    /// Use the theme file's light theme instead of the dark one.
+    #[serde(default)]
+    pub light: bool,
 }
 
 impl Default for AppSettings {
@@ -27,6 +30,7 @@ impl Default for AppSettings {
         Self {
             close_to_tray: true,
             hide_missing_workspaces: false,
+            light: false,
         }
     }
 }
@@ -83,6 +87,7 @@ mod tests {
         let settings = AppSettings {
             close_to_tray: false,
             hide_missing_workspaces: true,
+            light: true,
         };
         settings.save(&path).unwrap();
         assert_eq!(AppSettings::load(&path), settings);
@@ -98,6 +103,7 @@ mod tests {
         let settings = AppSettings::load(&path);
         assert!(!settings.close_to_tray);
         assert!(!settings.hide_missing_workspaces);
+        assert!(!settings.light);
     }
 
     #[test]

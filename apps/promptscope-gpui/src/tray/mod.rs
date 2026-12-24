@@ -46,6 +46,11 @@ pub struct Tray;
 
 #[cfg(not(target_os = "macos"))]
 impl Tray {
+    #[cfg(feature = "devtools")]
+    pub fn click(&self) -> Option<()> {
+        None
+    }
+
     /// Top-left corner for the popover just under the item.
     pub fn anchor(&self, _width: f32, _height: f32) -> Option<(f32, f32)> {
         None

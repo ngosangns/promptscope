@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     ActivationPolicy, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, Global,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
+    WeakEntity, WindowBounds, WindowKind, WindowOptions, point, px, size,
 };
 use serde::Deserialize;
 
@@ -375,6 +375,18 @@ pub fn restart_delay(failures: u32) -> Duration {
     (RESTART_MIN * (1 << steps)).min(RESTART_MAX)
 }
 
+/// A Dev run that was asked not to take the focus.
+fn quiet() -> bool {
+    cfg!(feature = "devtools") && std::env::var_os("NS_DEV_QUIET").is_some()
+}
+
+/// Brings the app forward.
+fn come_forward(cx: &mut App) {
+    if !quiet() {
+        cx.activate(true);
+    }
+}
+
 pub struct LiveCenter {
     snapshot: Option<LiveSnapshot>,
     status: LiveStatus,
@@ -386,8 +398,13 @@ pub struct LiveCenter {
     settings_path: PathBuf,
     memory: Rc<RefCell<WindowMemory>>,
     /// Any window, because the launch window is built by ns-ui, not here.
-    main: Option<AnyWindowHandle>,
-    panel: Option<WindowHandle<LivePanel>>,
+    main: Option<(AnyWindowHandle, WeakEntity<PromptscopeWindow>)>,
+    /// A main window was asked for and is not built yet.
+    opening_main: bool,
+    panel: Option<(AnyWindowHandle, WeakEntity<LivePanel>)>,
+    /// The popover request still opening, and how many there have been.
+    panel_pending: Option<u64>,
+    panel_opens: u64,
     panel_closed_at: Option<Instant>,
     tray: Option<Tray>,
     tray_actions: Option<Receiver<tray::TrayAction>>,
@@ -406,6 +423,9 @@ impl LiveCenter {
         let center = cx.new(|cx| {
             let settings_path = AppSettings::path();
             let settings = AppSettings::load(&settings_path);
+            // Runs before the first window, so it opens in the saved appearance.
+            ns_ui::set_light(settings.light);
+            ns_ui::apply_kit_theme(settings.light, cx);
             let (tray, tray_actions) = tray::install();
             let mut center = Self {
                 snapshot: None,
@@ -418,7 +438,10 @@ impl LiveCenter {
                 settings_path,
                 memory: Rc::new(RefCell::new(WindowMemory::default())),
                 main: None,
+                opening_main: false,
                 panel: None,
+                panel_pending: None,
+                panel_opens: 0,
                 panel_closed_at: None,
                 tray,
                 tray_actions,
@@ -649,6 +672,20 @@ impl LiveCenter {
         cx.notify();
     }
 
+    pub fn light(&self) -> bool {
+        self.settings.light
+    }
+
+    pub fn set_light(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.light = on;
+        if let Err(error) = self.settings.save(&self.settings_path) {
+            eprintln!("promptscope: could not save settings: {error}");
+        }
+        ns_ui::set_light(on);
+        ns_ui::apply_kit_theme(on, cx);
+        cx.notify();
+    }
+
     pub fn memory(&self) -> Rc<RefCell<WindowMemory>> {
         self.memory.clone()
     }
@@ -657,23 +694,27 @@ impl LiveCenter {
     /// and the app leaves the Dock until the tray brings the window back.
     pub fn hide_main(&mut self, cx: &mut Context<Self>) {
         self.close_panel(cx);
+        self.main = None;
         cx.set_activation_policy(ActivationPolicy::Accessory);
         cx.notify();
     }
 
     /// Registers the window so the tray can bring it back instead of making a
-    /// second one. The launch window is built by ns-ui, so it calls this.
-    pub fn attach_main(&mut self, handle: AnyWindowHandle, cx: &mut Context<Self>) {
-        self.main = Some(handle);
+    /// second one. The window calls this as it is built.
+    pub fn attach_main(
+        &mut self,
+        handle: AnyWindowHandle,
+        view: WeakEntity<PromptscopeWindow>,
+        cx: &mut Context<Self>,
+    ) {
+        self.main = Some((handle, view));
+        self.opening_main = false;
         cx.notify();
     }
 
-    fn main_open(&self, cx: &App) -> Option<AnyWindowHandle> {
-        self.main.filter(|handle| {
-            handle
-                .read::<ns_ui::AppRoot<PromptscopeWindow>, _, _>(cx, |_, _| ())
-                .is_ok()
-        })
+    fn main_open(&self) -> Option<(AnyWindowHandle, Entity<PromptscopeWindow>)> {
+        let (handle, view) = self.main.as_ref()?;
+        Some((*handle, view.upgrade()?))
     }
 
     /// Opens the main window, or brings it back if it is already up. A target
@@ -687,11 +728,11 @@ impl LiveCenter {
             memory.selected = Some(target.id.clone());
         }
         cx.set_activation_policy(ActivationPolicy::Regular);
-        if let Some(handle) = self.main_open(cx) {
+        if let Some((handle, view)) = self.main_open() {
             let show_settings = self.memory.borrow().settings_open;
-            let _ = handle.update(cx, |root, window, cx| {
-                if let Ok(root) = root.downcast::<ns_ui::AppRoot<PromptscopeWindow>>() {
-                    let view = root.read(cx).view.clone();
+            // Deferred: the view reads this entity, which is leased here.
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
                     view.update(cx, |view, cx| {
                         if let Some(target) = &target {
                             view.open_live(target, cx);
@@ -699,19 +740,37 @@ impl LiveCenter {
                             view.show_settings(cx);
                         }
                     });
-                }
-                window.activate_window();
+                    if !quiet() {
+                        window.activate_window();
+                    }
+                });
+                come_forward(cx);
             });
-            cx.activate(true);
             return;
         }
+        // The window opens asynchronously. A second request while it does
+        // only updates the memory the new window reads.
+        if self.opening_main {
+            return;
+        }
+        self.opening_main = true;
         let live = cx.entity();
         let memory = self.memory.clone();
-        let handle = ns_ui::open_main_window("Promptscope", cx, move |window, cx| {
-            PromptscopeWindow::new(window, cx, live.clone(), memory.clone())
+        cx.defer(move |cx| {
+            let view_live = live.clone();
+            let opening = ns_ui::open_main_window("Promptscope", cx, move |window, cx| {
+                PromptscopeWindow::new(window, cx, view_live, memory)
+            });
+            let live = live.downgrade();
+            cx.spawn(async move |cx| {
+                if let Err(error) = opening.await {
+                    eprintln!("promptscope: could not open the window: {error}");
+                    let _ = live.update(cx, |live, _| live.opening_main = false);
+                }
+            })
+            .detach();
+            come_forward(cx);
         });
-        self.main = Some(handle.into());
-        cx.activate(true);
     }
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
@@ -725,16 +784,32 @@ impl LiveCenter {
         self.open_main(Some(target), cx);
     }
 
-    pub fn panel_open(&self, cx: &App) -> bool {
-        self.panel.is_some_and(|handle| handle.read(cx).is_ok())
+    pub fn panel_open(&self) -> bool {
+        self.panel
+            .as_ref()
+            .is_some_and(|(_, view)| view.upgrade().is_some())
+    }
+
+    /// The main window, while it is open.
+    #[cfg(feature = "devtools")]
+    pub fn main_window(&self) -> Option<AnyWindowHandle> {
+        self.main_open().map(|(handle, _)| handle)
+    }
+
+    #[cfg(feature = "devtools")]
+    pub fn click_tray(&self) -> Result<(), String> {
+        self.tray
+            .as_ref()
+            .and_then(|tray| tray.click())
+            .ok_or_else(|| "no tray icon".to_string())
     }
 
     /// The popover's window, so the dev channel can capture it too.
     #[cfg(feature = "devtools")]
-    pub fn panel_window(&self, cx: &App) -> Option<gpui::AnyWindowHandle> {
+    pub fn panel_window(&self) -> Option<AnyWindowHandle> {
         self.panel
             .as_ref()
-            .and_then(|handle| handle.read(cx).is_ok().then(|| **handle))
+            .and_then(|(handle, view)| view.upgrade().map(|_| *handle))
     }
 
     pub fn panel_closed(&mut self) {
@@ -742,13 +817,16 @@ impl LiveCenter {
     }
 
     pub fn close_panel(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.panel.take() {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        self.panel_pending = None;
+        if let Some((handle, _)) = self.panel.take() {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            });
         }
     }
 
     pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
-        if self.panel_open(cx) {
+        if self.panel_open() || self.panel_pending.is_some() {
             self.close_panel(cx);
             return;
         }
@@ -758,9 +836,9 @@ impl LiveCenter {
     /// Opens the popover under the status item. `activate` brings the app
     /// forward, which a status item click needs and the dev channel does not.
     pub fn show_panel(&mut self, activate: bool, cx: &mut Context<Self>) {
-        if self.panel_open(cx) {
+        if self.panel_open() || self.panel_pending.is_some() {
             if activate {
-                cx.activate(true);
+                come_forward(cx);
             }
             return;
         }
@@ -788,46 +866,52 @@ impl LiveCenter {
             is_minimizable: false,
             ..Default::default()
         };
+        self.panel_opens += 1;
+        let request = self.panel_opens;
+        self.panel_pending = Some(request);
         let live = cx.entity();
-        let this = cx.weak_entity();
-        // Deferred: `open_window` draws the popover at once, and its first
-        // render reads this entity, which is leased for the rest of this call.
+        // Deferred: the popover's first render reads this entity, which is
+        // leased for the rest of this call.
         cx.defer(move |cx| {
             if activate {
-                cx.activate(true);
+                come_forward(cx);
             }
-            let panel_live = live.clone();
-            let handle = match cx.open_window(options, move |window, cx| {
-                cx.new(|cx| LivePanel::new(panel_live.clone(), window, cx))
-            }) {
-                Ok(handle) => handle,
-                Err(error) => {
-                    eprintln!("promptscope: could not open the popover: {error}");
-                    return;
-                }
-            };
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            this.update(cx, |center, cx| {
-                if center.panel.is_none() {
-                    center.panel = Some(handle);
-                    cx.notify();
-                }
+            let view_live = live.clone();
+            let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| LivePanel::new(view_live, window, cx))
             });
+            cx.spawn(async move |cx| {
+                let opened = opening.await;
+                live.update(cx, |center, cx| match opened {
+                    Ok((handle, view)) if center.panel_pending == Some(request) => {
+                        center.panel_pending = None;
+                        center.panel = Some((handle, view.downgrade()));
+                        cx.notify();
+                    }
+                    // Closed again before it opened.
+                    Ok((handle, _)) => cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }),
+                    Err(error) => {
+                        center.panel_pending = None;
+                        eprintln!("promptscope: could not open the popover: {error}");
+                    }
+                });
+            })
+            .detach();
         });
     }
 
     /// Tray state for the dev channel and for `state`.
     #[cfg_attr(not(feature = "devtools"), allow(dead_code))]
-    pub fn tray_summary(&self, cx: &App) -> (bool, usize, bool, bool, bool) {
+    pub fn tray_summary(&self) -> (bool, usize, bool, bool, bool) {
         let (working, _, warning) = self.counts();
         (
             self.tray.is_some(),
             working,
             warning,
-            self.panel_open(cx),
-            self.main_open(cx).is_some(),
+            self.panel_open(),
+            self.main_open().is_some(),
         )
     }
 }
@@ -892,7 +976,10 @@ mod tests {
             settings_path: PathBuf::new(),
             memory: Rc::new(RefCell::new(WindowMemory::default())),
             main: None,
+            opening_main: false,
             panel: None,
+            panel_pending: None,
+            panel_opens: 0,
             panel_closed_at: None,
             tray: None,
             tray_actions: None,

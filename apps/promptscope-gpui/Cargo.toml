@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
-rust-version = "1.95"
+rust-version = "1.100"
 
 [[bin]]
 name = "promptscope-gpui"
@@ -14,12 +14,13 @@ path = "src/main.rs"
 devtools = ["ns-ui/devtools"]
 
 [dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.8" }
-ns-ui = { git = "https://github.com/ngosangns/ns-gpui", rev = "933ceaec4c6208359241c5569f16bd0860262d9c" }
+gpui = "=0.3.0"
+gpui-kit = "=1.1.0"
+ns-ui = { git = "https://github.com/ngosangns/ns-gpui", rev = "10ebcfe7d2c1ff1683931d52cc0064d05d6373ac" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ely-gpui-component = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "cd365e92ea0c4467c439b8253963461ba0f6d155" }
 jiff = "=0.2.38"
+unicode-normalization = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
