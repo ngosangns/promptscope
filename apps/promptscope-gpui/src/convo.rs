@@ -3,7 +3,7 @@
 //! tab, which reads the trajectory as turns of role-labelled events.
 
 use gpui::{
-    Context, Div, IntoElement, ParentElement as _, SharedString, Styled as _, div,
+    App, Context, Div, IntoElement, ParentElement as _, SharedString, Styled as _, div,
     prelude::FluentBuilder as _,
 };
 use gpui_kit::assets::IconName;
@@ -45,7 +45,7 @@ pub(crate) fn kind_label(kind: &str) -> &'static str {
 }
 
 /// The role of an event, as a tag: one variant per role, red only for failures.
-fn role(entry: &Trail, repeated: usize) -> Tag {
+fn role(entry: &Trail, repeated: usize, cx: &App) -> Tag {
     let name = if entry.failed {
         match entry.kind.as_str() {
             "tool" | "subagent" | "job" => "Tool error",
@@ -55,14 +55,13 @@ fn role(entry: &Trail, repeated: usize) -> Tag {
         kind_label(&entry.kind)
     };
     let tag = if entry.failed {
-        Tag::danger()
+        ns_ui::soft_tag(ns_ui::Tone::Err, cx)
     } else {
         match entry.kind.as_str() {
-            "user" | "approval" => Tag::primary(),
-            "assistant" => Tag::success(),
-            "tool" | "subagent" => Tag::info(),
-            "job" | "compaction" | "retry" => Tag::warning(),
-            "error" => Tag::danger(),
+            "user" | "approval" | "tool" | "subagent" => ns_ui::soft_tag(ns_ui::Tone::Accent, cx),
+            "assistant" => ns_ui::soft_tag(ns_ui::Tone::Ok, cx),
+            "job" | "compaction" | "retry" => ns_ui::soft_tag(ns_ui::Tone::Warn, cx),
+            "error" => ns_ui::soft_tag(ns_ui::Tone::Err, cx),
             _ => Tag::secondary(),
         }
     };
@@ -141,7 +140,7 @@ fn event_row(entries: &[Trail], group: &[usize], start: i64, cx: &gpui::App) -> 
             .w_full()
             .flex_wrap()
             .gap_2()
-            .child(role(entry, group.len()))
+            .child(role(entry, group.len(), cx))
             .child(
                 div()
                     .text_xs()
@@ -480,7 +479,7 @@ pub(crate) fn header(
             ui::tip(
                 "fact-noise",
                 "Temporary and subagent sessions are hidden from the list unless you show them in Settings.",
-                Tag::warning().child("Temporary or subagent"),
+                ns_ui::soft_tag(ns_ui::Tone::Warn, cx).child("Temporary or subagent"),
             )
             .into_any_element(),
         );

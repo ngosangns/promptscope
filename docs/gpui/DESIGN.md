@@ -5,9 +5,11 @@ page says which one does what, so a change does not grow a hand-made copy of one
 
 ## Rules
 
-- **Colours** come from the Kit theme. The palette, including promptscope's
-  purple accent in light and dark, lives in `ns-ui`'s `themes/gn-kit-theme.json` in
-  `ns-gpui`. The app holds no colour literal.
+- **Colours** come from the Kit theme. The palette, with the one blue accent every
+  app shares, lives in `ns-ui`'s `themes/gn-kit-theme.json` in `ns-gpui`. The app
+  holds no colour literal. Accent-coloured text is `theme.link`: `theme.primary` is
+  a fill, too dark to read as text in dark mode. A state is labelled with
+  `ns_ui::soft_tag`, a tint of its colour, not a solid Kit tag.
 - **No restyling wrappers.** A Kit component is used as it comes. A helper is
   only for putting several parts together (`views::empty`, `ui::breakdown`).
 - **Smallest window is 640 × 480.** A label is shown whole or not as a label:

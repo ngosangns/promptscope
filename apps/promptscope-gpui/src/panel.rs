@@ -4,9 +4,9 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div,
+    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::StyledExt as _;
@@ -102,7 +102,7 @@ impl LivePanel {
                                     .child(line),
                             ),
                     )
-                    .child(state_tag(session.state).small().child(state)),
+                    .child(state_tag(session.state, cx).small().child(state)),
             );
         ui::tip(SharedString::from(format!("live-tip-{index}")), hint, row).into_any_element()
     }
@@ -238,12 +238,12 @@ impl Render for LivePanel {
     }
 }
 
-fn state_tag(state: LiveState) -> Tag {
+fn state_tag(state: LiveState, cx: &App) -> Tag {
     match state {
-        LiveState::Error => Tag::danger(),
-        LiveState::Stalled => Tag::warning(),
-        LiveState::Working => Tag::primary(),
-        LiveState::Starting => Tag::success(),
+        LiveState::Error => ns_ui::soft_tag(ns_ui::Tone::Err, cx),
+        LiveState::Stalled => ns_ui::soft_tag(ns_ui::Tone::Warn, cx),
+        LiveState::Working => ns_ui::soft_tag(ns_ui::Tone::Accent, cx),
+        LiveState::Starting => ns_ui::soft_tag(ns_ui::Tone::Ok, cx),
         _ => Tag::secondary(),
     }
 }

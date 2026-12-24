@@ -884,7 +884,7 @@ fn feed(reached: &[usize], cx: &mut Context<PromptscopeWindow>) -> Div {
 
 /// The selected session's report, reduced to the figures that fit here.
 fn analysis_panel(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> GroupBox {
-    let panel = GroupBox::new().outline().title("Session analysis");
+    let panel = GroupBox::new().fill().title("Session analysis");
     let Some(id) = window.replay_selected.clone() else {
         return panel.child(ui::note(
             "Pick a dot or a feed row. The panel reads promptscope report for that one session; the feed keeps the cheap digest facts.",
