@@ -193,6 +193,26 @@ Without an install, run the crate directly: `cargo run --manifest-path rust/Carg
 
 Sessions under `/tmp` (and `/var/folders`) and subagents are marked as noise; the window hides them by default.
 
+## Development builds with Forge
+
+[Forge](https://github.com/0xtlt/forge) wraps Cargo with its own debug code generator and a build cache shared between projects. It is optional and only used for development: releases, CI, `task test`, `task cli:install` and `task dev:install` keep using Cargo with LLVM.
+
+```bash
+task dev:build     # debug build of the window
+task dev:run       # run the window from source
+task dev:test      # analyzer, CLI and window tests
+task dev:clean     # delete the target-forge folders
+```
+
+These call `scripts/dev-cargo.sh`, which uses `forge` when it is installed and `cargo` otherwise. Add `-- --release` to pass Cargo flags.
+
+- Setup: install a Forge release into `~/.forge` with `forge` on `PATH`, and the rustup toolchain it was built for (v0.2.3: `rustup toolchain install 1.100.1`). `forge doctor` checks both.
+- Forge builds go to `target-forge/`, Cargo builds to `target/`. Do not point both at one folder, and delete the one you are not using to save disk.
+- The cache is in `~/.forge/store`. Limit it with `forge store config set --max-size 6G`; clean it with `forge store gc`.
+- Back to Cargo: `PROMPTSCOPE_NO_FORGE=1 task dev:build`, or plain `cargo`. `forge build --llvm` keeps the cache but compiles with LLVM.
+- Remove Forge: `rm -rf ~/.forge ~/.local/bin/forge`.
+- Do not copy a Forge-built binary over an installed app or CLI.
+
 ## Window
 
 `promptscope-gpui` lives in `apps/promptscope-gpui`. It indexes the same session directories with its own Rust scanner, and runs the installed `promptscope` CLI for `report <source> <path> --json` when a session is opened and for `update --check --json` / `update`. The CLI must be installed for session pages to work. It is drawn with stock GPUI Kit widgets and links the shared crate `ns-ui` from the `ns-gpui` repo for the theme, tray and dev channel. It needs Rust 1.100 and opens no smaller than 640 × 480. Build it from `apps/promptscope-gpui`:

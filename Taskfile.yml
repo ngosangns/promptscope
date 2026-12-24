@@ -61,6 +61,29 @@ tasks:
       - go vet ./...
       - go test ./...
 
+  dev:build:
+    desc: Debug-build the window (Forge when installed, else Cargo)
+    dir: apps/promptscope-gpui
+    cmds:
+      - ../../scripts/dev-cargo.sh build --locked {{.CLI_ARGS}}
+
+  dev:run:
+    desc: Run the window from source (Forge when installed, else Cargo)
+    dir: apps/promptscope-gpui
+    cmds:
+      - ../../scripts/dev-cargo.sh run {{.CLI_ARGS}}
+
+  dev:test:
+    desc: Test the analyzer, CLI and window (Forge when installed, else Cargo)
+    cmds:
+      - cd rust && ../scripts/dev-cargo.sh test -p promptscope-core -p promptscope-cli
+      - cd apps/promptscope-gpui && ../../scripts/dev-cargo.sh test --locked
+
+  dev:clean:
+    desc: Delete the Forge target folders
+    cmds:
+      - rm -rf rust/target-forge apps/promptscope-gpui/target-forge
+
   release:build:
     desc: Test and build the release assets in dist/ (no publish)
     cmds:
