@@ -3,7 +3,7 @@
 //! tab, which reads the trajectory as turns of role-labelled events.
 
 use gpui::{
-    Context, Div, IntoElement, ParentElement as _, SharedString, Styled as _, div,
+    App, Context, Div, IntoElement, ParentElement as _, SharedString, Styled as _, div,
     prelude::FluentBuilder as _,
 };
 use gpui_kit::assets::IconName;
