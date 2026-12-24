@@ -6,7 +6,7 @@ page says which one does what, so a change does not grow a hand-made copy of one
 ## Rules
 
 - **Colours** come from the Kit theme. The palette, including promptscope's
-  purple accent in light and dark, lives in `ns-ui`'s `themes/ns.json` in
+  purple accent in light and dark, lives in `ns-ui`'s `themes/gn-kit-theme.json` in
   `ns-gpui`. The app holds no colour literal.
 - **No restyling wrappers.** A Kit component is used as it comes. A helper is
   only for putting several parts together (`views::empty`, `ui::breakdown`).
