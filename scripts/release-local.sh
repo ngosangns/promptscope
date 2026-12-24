@@ -59,7 +59,7 @@ NOTES_FILE="$(mktemp)"
 cat > "$NOTES_FILE" <<NOTES
 Promptscope ${TAG}
 
-CLI that measures the prompt of Grok, Kiro, OMP, Pi, Devin, DSH, Claude Code, Codex, and Cursor sessions on this machine. It never sends a session anywhere.
+CLI that measures the prompt of Grok, Kiro, OMP, Pi, Devin, DSH, Claude Code, Codex, Cursor, and Qoder sessions on this machine. It never sends a session anywhere.
 
 ## CLI
 
