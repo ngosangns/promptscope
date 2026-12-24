@@ -13,6 +13,7 @@ How the crate and the CLI fit together is described in `ARCHITECTURE.md`.
 - `go/cmd/promptscope` — `promptscope update` only. Scan and report stay in Rust.
 - `skills/promptscope/SKILL.md` — agent skill. `schemas/v1/` — JSON Schema for every `--json` output. `assets.rs` embeds both with `include_str!`; there is no generated file.
 - `Taskfile.yml` is the entry point: `task test`, `task cli:install`, `task release:build`, `task release:publish`.
+- For development builds use `task dev:build|dev:run|dev:test` (`scripts/dev-cargo.sh`: Forge into `target-forge/` when installed, else Cargo). Releases, CI and installed apps are Cargo/LLVM only; never copy a Forge-built binary over an installed app. See README "Development builds with Forge".
 
 ## Sharp edges
 
