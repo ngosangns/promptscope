@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{Sizable as _, Size};
+use unicode_normalization::{UnicodeNormalization as _, char::is_combining_mark};
 
 /// Narrowest a name column is squeezed before the table scrolls sideways.
 const NAME_MIN: f32 = 140.;
@@ -42,10 +43,14 @@ impl Cell {
 /// A column: its title and width in pixels, or `None` for the name column that
 /// takes the room the others leave.
 #[derive(Clone, Copy, Hash)]
-pub(crate) struct Head {
-    pub(crate) name: &'static str,
-    pub(crate) width: Option<u32>,
-}
+pub(crate) struct Head(pub(crate) &'static str, pub(crate) Option<u32>);
+
+/// The pane padding, border, and scrollbar around a table's columns.
+const CHROME: f32 = 48.;
+
+/// The narrowest pane that shows the widest table, Events, without cutting a
+/// column: its four fixed columns, a squeezed name column, and the chrome.
+pub(crate) const MIN_PANE: f32 = 60. + 100. + 110. + 80. + NAME_MIN + CHROME;
 
 #[derive(Default)]
 pub(crate) struct Grid {
@@ -61,24 +66,10 @@ pub(crate) struct Grid {
 /// Lowercase with Vietnamese marks folded away, so `Ả` and `Đ` sort beside
 /// `a` and `d` instead of after `z`.
 pub(crate) fn sort_key(text: &str) -> String {
-    const FOLDS: [(&str, char); 7] = [
-        ("àáảãạăằắẳẵặâầấẩẫậ", 'a'),
-        ("đ", 'd'),
-        ("èéẻẽẹêềếểễệ", 'e'),
-        ("ìíỉĩị", 'i'),
-        ("òóỏõọôồốổỗộơờớởỡợ", 'o'),
-        ("ùúủũụưừứửữự", 'u'),
-        ("ỳýỷỹỵ", 'y'),
-    ];
     text.to_lowercase()
-        .chars()
-        .filter(|ch| !('\u{300}'..='\u{36f}').contains(ch))
-        .map(|ch| {
-            FOLDS
-                .iter()
-                .find(|(marked, _)| marked.contains(ch))
-                .map_or(ch, |(_, plain)| *plain)
-        })
+        .nfd()
+        .filter(|ch| !is_combining_mark(*ch))
+        .map(|ch| if ch == 'đ' { 'd' } else { ch })
         .collect()
 }
 
@@ -115,15 +106,15 @@ impl TableDelegate for Grid {
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
         let head = self.heads[col_ix];
-        let column = Column::new(head.name, head.name)
-            .width(px(head.width.map_or(self.name_width, |width| width as f32)))
+        let column = Column::new(head.0, head.0)
+            .width(px(head.1.map_or(self.name_width, |width| width as f32)))
             .movable(false);
         let column = match self.sort {
             Some((col, false)) if col == col_ix => column.ascending(),
             Some((col, true)) if col == col_ix => column.descending(),
             _ => column.sortable(),
         };
-        if head.width.is_some() {
+        if head.1.is_some() {
             column.text_right()
         } else {
             column
@@ -183,9 +174,8 @@ pub(crate) fn table(
     room: f32,
     cx: &mut App,
 ) -> gpui::Div {
-    let fixed: u32 = heads.iter().filter_map(|head| head.width).sum();
-    // The pane's padding, the table's border, and its scrollbar.
-    let name_width = (room - fixed as f32 - 48.).max(NAME_MIN);
+    let fixed: u32 = heads.iter().filter_map(|head| head.1).sum();
+    let name_width = (room - fixed as f32 - CHROME).max(NAME_MIN);
     let mut hasher = DefaultHasher::new();
     heads.hash(&mut hasher);
     rows.hash(&mut hasher);
@@ -224,6 +214,15 @@ mod tests {
         let mut names = ["zeta", "Đọc", "Ảnh", "beta"];
         names.sort_by_key(|name| sort_key(name));
         assert_eq!(names, ["Ảnh", "beta", "Đọc", "zeta"]);
+    }
+
+    #[test]
+    fn a_split_pane_still_shows_every_events_column() {
+        let fixed: u32 = crate::trail::EVENT_HEADS
+            .iter()
+            .filter_map(|head| head.1)
+            .sum();
+        assert_eq!(fixed as f32 + NAME_MIN + CHROME, MIN_PANE);
     }
 
     #[test]

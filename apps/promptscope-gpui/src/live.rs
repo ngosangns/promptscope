@@ -375,6 +375,18 @@ pub fn restart_delay(failures: u32) -> Duration {
     (RESTART_MIN * (1 << steps)).min(RESTART_MAX)
 }
 
+/// A Dev run that was asked not to take the focus.
+fn quiet() -> bool {
+    cfg!(feature = "devtools") && std::env::var_os("NS_DEV_QUIET").is_some()
+}
+
+/// Brings the app forward.
+fn come_forward(cx: &mut App) {
+    if !quiet() {
+        cx.activate(true);
+    }
+}
+
 pub struct LiveCenter {
     snapshot: Option<LiveSnapshot>,
     status: LiveStatus,
@@ -682,6 +694,7 @@ impl LiveCenter {
     /// and the app leaves the Dock until the tray brings the window back.
     pub fn hide_main(&mut self, cx: &mut Context<Self>) {
         self.close_panel(cx);
+        self.main = None;
         cx.set_activation_policy(ActivationPolicy::Accessory);
         cx.notify();
     }
@@ -727,9 +740,11 @@ impl LiveCenter {
                             view.show_settings(cx);
                         }
                     });
-                    window.activate_window();
+                    if !quiet() {
+                        window.activate_window();
+                    }
                 });
-                cx.activate(true);
+                come_forward(cx);
             });
             return;
         }
@@ -754,7 +769,7 @@ impl LiveCenter {
                 }
             })
             .detach();
-            cx.activate(true);
+            come_forward(cx);
         });
     }
 
@@ -773,6 +788,20 @@ impl LiveCenter {
         self.panel
             .as_ref()
             .is_some_and(|(_, view)| view.upgrade().is_some())
+    }
+
+    /// The main window, while it is open.
+    #[cfg(feature = "devtools")]
+    pub fn main_window(&self) -> Option<AnyWindowHandle> {
+        self.main_open().map(|(handle, _)| handle)
+    }
+
+    #[cfg(feature = "devtools")]
+    pub fn click_tray(&self) -> Result<(), String> {
+        self.tray
+            .as_ref()
+            .and_then(|tray| tray.click())
+            .ok_or_else(|| "no tray icon".to_string())
     }
 
     /// The popover's window, so the dev channel can capture it too.
@@ -809,7 +838,7 @@ impl LiveCenter {
     pub fn show_panel(&mut self, activate: bool, cx: &mut Context<Self>) {
         if self.panel_open() || self.panel_pending.is_some() {
             if activate {
-                cx.activate(true);
+                come_forward(cx);
             }
             return;
         }
@@ -845,7 +874,7 @@ impl LiveCenter {
         // leased for the rest of this call.
         cx.defer(move |cx| {
             if activate {
-                cx.activate(true);
+                come_forward(cx);
             }
             let view_live = live.clone();
             let opening = gpui_kit::open_window(options, cx, move |window, cx| {

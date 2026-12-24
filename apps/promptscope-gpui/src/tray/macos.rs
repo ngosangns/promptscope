@@ -169,6 +169,15 @@ impl Tray {
         Some((x as f32, y as f32))
     }
 
+    /// What a left click does, without the pointer.
+    #[cfg(feature = "devtools")]
+    pub fn click(&self) -> Option<()> {
+        let button = self.item.button(MainThreadMarker::new()?)?;
+        // SAFETY: the button's action takes the button itself.
+        unsafe { button.performClick(None) };
+        Some(())
+    }
+
     pub fn update(
         &mut self,
         title: &str,

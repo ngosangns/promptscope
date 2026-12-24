@@ -324,8 +324,8 @@ pub(crate) fn conversation(
     body.child(toolbar).child(list)
 }
 
-/// The trajectory's tab bar, ending with the filter toggle. Tabs that do not
-/// fit scroll, and Kit's menu lists them all.
+/// The trajectory's tab bar, ending with the filter toggle. The one-pane
+/// breakpoint keeps the pane wide enough for every tab.
 pub(crate) fn tab_row(
     id: &'static str,
     window: &PromptscopeWindow,
@@ -358,7 +358,6 @@ pub(crate) fn tab_row(
     }
     TabBar::new(id)
         .underline()
-        .menu(true)
         .selected_index(selected)
         .children(TRAIL_TABS.iter().map(|(_, label)| Tab::new().label(*label)))
         .suffix(filter)

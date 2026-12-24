@@ -4,6 +4,8 @@
 #[cfg(test)]
 mod bench;
 mod convo;
+#[cfg(feature = "devtools")]
+mod devinput;
 mod lanes;
 mod live;
 mod panel;
@@ -886,9 +888,15 @@ impl PromptscopeWindow {
         }
     }
 
+    /// Whether the list stays beside an open session: only while the detail
+    /// still fits its widest table.
+    fn split(&self) -> bool {
+        self.content_width >= views::LIST_WIDTH + tables::MIN_PANE
+    }
+
     /// The width the detail pane draws in.
     fn detail_width(&self) -> f32 {
-        if self.narrow || self.selected.is_none() {
+        if !self.split() || self.selected.is_none() {
             self.content_width
         } else {
             self.content_width - self.list_width()
@@ -2220,6 +2228,10 @@ const DEV_COMMANDS: &[&str] = &[
     "popover",
     "panel-shot",
     "tray",
+    "mouse",
+    "tray-click",
+    "window",
+    "main-shot",
 ];
 
 #[cfg(feature = "devtools")]
@@ -2500,6 +2512,28 @@ fn dev_commands() -> Vec<ns_ui::DevCommand> {
             "tray",
             "Read the status item, the popover, and the main window.",
             false,
+        ),
+        ns_ui::DevCommand::new("mouse", "Move, click, drag, or wheel inside the window.", true)
+            .arg("kind", "string", true, "move, click, drag, or wheel.")
+            .arg("x", "number", true, "Points from the left.")
+            .arg("y", "number", true, "Points from the top.")
+            .arg("to_x", "number", false, "Where a drag ends.")
+            .arg("to_y", "number", false, "Where a drag ends.")
+            .arg("dy", "number", false, "Wheel distance in points.")
+            .arg("cmd", "boolean", false, "Hold Command.")
+            .arg("panel", "boolean", false, "Send to the tray popover."),
+        ns_ui::DevCommand::new("tray-click", "Left click the tray icon.", true),
+        ns_ui::DevCommand::new("window", "Close, reopen, or count windows.", true).arg(
+            "action",
+            "string",
+            false,
+            "close, reopen, or blur-popover. Omit to count.",
+        ),
+        ns_ui::DevCommand::new("main-shot", "Capture the current main window.", false).arg(
+            "path",
+            "string",
+            true,
+            "PNG path.",
         ),
     ]
 }
@@ -2801,6 +2835,50 @@ impl ns_ui::DevControl for PromptscopeWindow {
             "tray" => {
                 let live = self.live.read(cx);
                 Ok(tray_state_value(live))
+            }
+            // {"cmd":"mouse","kind":"click","x":10,"y":20}: see `devinput`.
+            "mouse" => {
+                let panel = args.get("panel").and_then(Value::as_bool).unwrap_or(false);
+                let live = self.live.read(cx);
+                let handle = if panel {
+                    live.panel_window().ok_or("the popover is not open")?
+                } else {
+                    live.main_window().ok_or("the window is closed")?
+                };
+                devinput::mouse(handle, args, cx)?;
+                Ok(json!({"sent": true}))
+            }
+            // {"cmd":"tray-click"}: AppKit's own left click on the status item.
+            "tray-click" => {
+                self.live.read(cx).click_tray()?;
+                Ok(json!({"clicked": true}))
+            }
+            // {"cmd":"window","action":"close"}: the red button. "reopen" asks
+            // twice, as two quick tray picks would. Anything else only counts.
+            "window" => {
+                match text("action") {
+                    #[cfg(target_os = "macos")]
+                    Some("close") => devinput::close_button()?,
+                    #[cfg(target_os = "macos")]
+                    Some("blur-popover") => devinput::blur_popover()?,
+                    Some("reopen") => self.live.update(cx, |live, cx| {
+                        live.open_main(None, cx);
+                        live.open_main(None, cx);
+                    }),
+                    _ => {}
+                }
+                Ok(json!({
+                    "windows": cx.windows().len(),
+                    "main": self.live.read(cx).main_window().is_some(),
+                }))
+            }
+            // {"cmd":"main-shot","path":"/tmp/w.png"}: the window the tray
+            // reopened, which `shot` does not know.
+            "main-shot" => {
+                let path = text("path").ok_or("path is required")?;
+                let handle = self.live.read(cx).main_window();
+                let handle = handle.ok_or("the window is closed")?;
+                ns_ui::capture_window(cx, handle, std::path::Path::new(path))
             }
             other => Err(reject_unknown(other)),
         }

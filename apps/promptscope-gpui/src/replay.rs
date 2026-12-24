@@ -828,6 +828,7 @@ fn feed(reached: &[usize], cx: &mut Context<PromptscopeWindow>) -> Div {
                         let color = ui::series(agent_group(&session.source), cx);
                         Some(
                             ListItem::new(SharedString::from(format!("replay-feed-{id}")))
+                                .w_full()
                                 .selected(picked)
                                 .accessibility_label(format!(
                                     "{}, {}",

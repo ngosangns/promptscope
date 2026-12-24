@@ -50,11 +50,11 @@ Tokens marked `~` are `byte / 4`. That is not the model's tokenizer. For Kiro CL
 
 ## Screenshots
 
-The window is `promptscope-gpui` (dark theme, 1440×900). The left sidebar is cropped out of the desktop shots. They show sessions of open-source dev work on the `synca` repo.
+The window is `promptscope-gpui` (dark theme, 1440×900). The left sidebar is cropped out of the desktop shots. They show made-up demo sessions.
 
 ![Workspace page: prompt components, skills and MCP servers, session list](docs/screenshots/workspace.png)
 
-Workspace page (`synca`), opened from the workspace list in the sidebar. Left: sessions and transcript size for the current filters, then what every request carries before the conversation starts (prompt components, skills, MCP servers), summed over the sessions in view. Right: search, source chips and the sessions of that workspace.
+Workspace page (`demo-app`), opened from the workspace list in the sidebar. Left: sessions and transcript size for the current filters, then what every request carries before the conversation starts (prompt components, skills, MCP servers), summed over the sessions in view. Right: search, the source filter and the sessions of that workspace.
 
 ![Session page, Conversation tab](docs/screenshots/conversation.png)
 
@@ -68,9 +68,9 @@ Timeline tab: model, tool and background spans on one time axis, with the prompt
 
 Tool time tab: one row per tool with calls, total time and slowest call in ms, sorted by total time. Tools with failed calls show "· N failed".
 
-![Session page in a 390 pt wide window](docs/screenshots/mobile-session.png)
+![Session page in a 640 × 480 window](docs/screenshots/narrow-session.png)
 
-The same session page in a narrow window: one pane at a time, with a back arrow to the session list.
+The same session page in the smallest window: one pane at a time, with a back arrow to the session list.
 
 ## Download
 

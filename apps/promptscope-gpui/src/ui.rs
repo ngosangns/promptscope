@@ -9,7 +9,6 @@ use gpui::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
@@ -302,28 +301,6 @@ pub(crate) fn note(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_xs()
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
-}
-
-/// One number with its label. `exact` is the unrounded figure for a tooltip.
-pub(crate) fn stat_card(
-    id: &'static str,
-    label: &str,
-    value: String,
-    caption: &str,
-    exact: Option<String>,
-    cx: &App,
-) -> impl IntoElement {
-    let card = GroupBox::new()
-        .outline()
-        .title(SharedString::from(label.to_string()))
-        .child(div().text_2xl().font_semibold().child(value))
-        .child(note(caption.to_string(), cx));
-    // The hint wraps the card inside the flex cell, so every cell grows alike.
-    let cell = div().flex_1().min_w_40();
-    match exact {
-        Some(exact) => cell.child(tip(id, exact, card)),
-        None => cell.child(card),
-    }
 }
 
 /// Numbers on one wrapping line: a bold value then its label.

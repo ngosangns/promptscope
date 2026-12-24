@@ -5383,7 +5383,7 @@ dependencies = [
 [[package]]
 name = "ns-ui"
 version = "0.1.0"
-source = "git+https://github.com/ngosangns/ns-gpui?rev=8ef907ad7b1d02a332a889e039407710f26742c5#8ef907ad7b1d02a332a889e039407710f26742c5"
+source = "git+https://github.com/ngosangns/ns-gpui?rev=10ebcfe7d2c1ff1683931d52cc0064d05d6373ac#10ebcfe7d2c1ff1683931d52cc0064d05d6373ac"
 dependencies = [
  "anyhow",
  "ely-gpui-component",
@@ -6524,6 +6524,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "serde",
  "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]

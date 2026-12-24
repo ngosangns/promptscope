@@ -14,9 +14,11 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::list::{List, ListDelegate, ListItem, ListState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
@@ -29,7 +31,7 @@ use crate::scan::Session;
 use crate::{AGENTS, PromptscopeWindow, convo, scan, trail, ui};
 
 /// Narrowest the session list is drawn beside the detail.
-const LIST_WIDTH: f32 = 280.;
+pub(crate) const LIST_WIDTH: f32 = 280.;
 
 fn selected_session(window: &PromptscopeWindow) -> Option<Session> {
     window
@@ -99,6 +101,22 @@ pub(crate) fn empty(title: &'static str, text: impl Into<SharedString>) -> Empty
 
 // ----------------------------------------------------------------- overview
 
+/// The page's headline figures: one stock row each, so every row is as wide as
+/// the page.
+fn stats() -> DescriptionList {
+    DescriptionList::vertical().columns(1)
+}
+
+/// A figure and what it counts.
+fn stat(value: String, caption: impl Into<SharedString>, cx: &App) -> AnyElement {
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .child(div().text_2xl().font_semibold().child(value))
+        .child(ui::note(caption, cx))
+        .into_any_element()
+}
+
 fn shown_caption(hide_noise: bool, hide_missing: bool) -> &'static str {
     match (hide_noise, hide_missing) {
         (true, true) => "Hidden: temporary, subagent, and missing workspaces",
@@ -143,35 +161,33 @@ fn overview_page(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>
             "All readable sessions".to_string()
         };
         let mut body = v_flex().w_full().p_4().gap_3().child(
-            h_flex()
-                .w_full()
-                .flex_wrap()
-                .items_stretch()
-                .gap_3()
-                .child(ui::stat_card(
-                    "kpi-disk",
+            stats()
+                .item(
                     "Sessions on disk",
-                    ui::grouped(window.sessions.len() as i64),
-                    &skipped,
-                    None,
-                    cx,
-                ))
-                .child(ui::stat_card(
-                    "kpi-shown",
+                    stat(ui::grouped(window.sessions.len() as i64), skipped, cx),
+                    1,
+                )
+                .item(
                     "Sessions shown",
-                    ui::grouped(window.shown.len() as i64),
-                    shown_caption(window.hide_noise, window.hide_missing_workspaces),
-                    Some("Change this in Settings.".into()),
-                    cx,
-                ))
-                .child(ui::stat_card(
-                    "kpi-standing",
+                    stat(
+                        ui::grouped(window.shown.len() as i64),
+                        shown_caption(window.hide_noise, window.hide_missing_workspaces),
+                        cx,
+                    ),
+                    1,
+                )
+                .item(
                     "Standing prompt",
-                    ui::tokens(standing_total),
-                    "Est. tokens (bytes ÷ 4), summed over cached sessions",
-                    Some(ui::exact_tokens(standing_total)),
-                    cx,
-                )),
+                    stat(
+                        ui::tokens(standing_total),
+                        format!(
+                            "{}, summed over cached sessions",
+                            ui::exact_tokens(standing_total)
+                        ),
+                        cx,
+                    ),
+                    1,
+                ),
         );
         let sources = &window.derived.agent_breakdown;
         if !sources.is_empty() {
@@ -287,27 +303,21 @@ fn workspace_overview(window: &PromptscopeWindow, cx: &App) -> Div {
         .p_4()
         .gap_3()
         .child(
-            h_flex()
-                .w_full()
-                .flex_wrap()
-                .items_stretch()
-                .gap_3()
-                .child(ui::stat_card(
-                    "kpi-ws-sessions",
+            stats()
+                .item(
                     "Sessions",
-                    ui::grouped(window.shown.len() as i64),
-                    "Matching the current filters",
-                    None,
-                    cx,
-                ))
-                .child(ui::stat_card(
-                    "kpi-ws-bytes",
+                    stat(
+                        ui::grouped(window.shown.len() as i64),
+                        "Matching the current filters",
+                        cx,
+                    ),
+                    1,
+                )
+                .item(
                     "Transcript size",
-                    ui::tokens(bytes),
-                    "Est. tokens (bytes ÷ 4)",
-                    Some(ui::exact_tokens(bytes)),
-                    cx,
-                )),
+                    stat(ui::tokens(bytes), ui::exact_tokens(bytes), cx),
+                    1,
+                ),
         )
         .child(prompt_breakdowns(
             window,
@@ -492,7 +502,7 @@ fn session_page(
     };
     let bar = session_bar(window, &session, cx);
     let detail = session_detail_pane(window, &session, cx);
-    let main = if window.narrow {
+    let main = if !window.split() {
         detail
     } else {
         let list = session_list(window, counts, cx);
@@ -697,7 +707,7 @@ fn session_list(
                 .py_2()
                 .child(Input::new(&window.query_input).cleanable(true)),
         )
-        .child(source_tabs(window, counts, cx))
+        .child(source_filter(window, counts, cx))
         .child(
             div()
                 .flex_shrink_0()
@@ -715,43 +725,58 @@ fn session_list(
         .into_any_element()
 }
 
-/// The source filter: every agent with sessions, single choice. Tabs that do
-/// not fit scroll, and Kit's menu lists them all.
-fn source_tabs(
+/// The source filter: every agent with sessions, single choice, from a stock
+/// dropdown so no label is ever cut.
+fn source_filter(
     window: &PromptscopeWindow,
     counts: &HashMap<String, usize>,
     cx: &mut Context<PromptscopeWindow>,
 ) -> impl IntoElement {
     let total: usize = counts.values().copied().sum();
-    let mut ids: Vec<Option<&'static str>> = vec![None];
-    let mut tabs = vec![Tab::new().label(format!("All {}", ui::grouped(total as i64)))];
+    let picked = window.source.clone();
+    let mut choices = vec![(None, format!("All agents {}", ui::grouped(total as i64)))];
     for (id, label) in AGENTS {
         let count = counts.get(*id).copied().unwrap_or(0);
-        if count > 0 || window.source.as_deref() == Some(*id) {
-            ids.push(Some(id));
-            tabs.push(
-                Tab::new()
-                    .label(format!("{label} {}", ui::grouped(count as i64)))
-                    .prefix(div().pl_2().child(ui::agent_icon(id).xsmall())),
-            );
+        if count > 0 || picked.as_deref() == Some(*id) {
+            choices.push((Some(*id), format!("{label} {}", ui::grouped(count as i64))));
         }
     }
-    let selected = ids
+    let current = choices
         .iter()
-        .position(|id| *id == window.source.as_deref())
-        .unwrap_or(0);
-    div().flex_shrink_0().px_3().child(
-        TabBar::new("source-chips")
-            .pill()
-            .small()
-            .menu(true)
-            .selected_index(selected)
-            .children(tabs)
-            .on_click(cx.listener(move |this, index: &usize, _, cx| {
-                this.set_source(ids[*index].map(str::to_string));
-                cx.notify();
-            })),
-    )
+        .find(|(id, _)| *id == picked.as_deref())
+        .map_or_else(String::new, |(_, label)| label.clone());
+    let entity = cx.entity();
+    let mut button = Button::new("source-filter")
+        .small()
+        .outline()
+        .w_full()
+        .label(current)
+        .dropdown_caret(true);
+    if let Some(id) = picked.as_deref() {
+        button = button.icon(ui::agent_icon(id));
+    }
+    div()
+        .flex_shrink_0()
+        .px_3()
+        .child(button.dropdown_menu(move |menu, _, _| {
+            choices.iter().fold(
+                menu.scrollable(true).max_h(px(360.)),
+                |menu, (id, label)| {
+                    let entity = entity.clone();
+                    let id = *id;
+                    menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .checked(id == picked.as_deref())
+                            .on_click(move |_, _, cx| {
+                                entity.update(cx, |this, cx| {
+                                    this.set_source(id.map(str::to_string));
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                },
+            )
+        }))
 }
 
 /// Why the list has no rows, or what a search that misses is hiding.

@@ -6,6 +6,6 @@ The window is drawn with stock GPUI Kit widgets, takes every colour from the sha
 
 ![Promptscope: workspace overview and session list](../../docs/screenshots/promptscope-gpui.png)
 
-Promptscope: a workspace page. Left: session count, transcript size and what every request carries before the conversation starts (prompt components, skills, MCP servers). Right: search, source chips and the workspace's sessions. More in the [promptscope README](https://github.com/ngosangns/promptscope#readme).
+Promptscope: a workspace page. Left: session count, transcript size and what every request carries before the conversation starts (prompt components, skills, MCP servers). Right: search, the source filter and the workspace's sessions. More in the [promptscope README](https://github.com/ngosangns/promptscope#readme).
 
 While Promptscope runs, a menu bar status item counts the sessions that are working, turns into a warning glyph when one errors or stalls, and opens a live popover (state pill, tokens, context, last action per session, urgent first). A right-click menu lists the same sessions and offers Open Promptscope, Settings, and Quit; clicking a row opens that session's report. Closing the window (red button or Cmd+W) hides it to the tray and keeps watching; Cmd+Q quits, and Settings → Window turns close-to-tray off. The live feed is the `promptscope watch` stream, so an outdated CLI shows an update hint instead of sessions.

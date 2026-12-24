@@ -170,11 +170,6 @@ fn visible_ids(window: &PromptscopeWindow, scope: &[usize]) -> Vec<usize> {
         .collect()
 }
 
-/// A short explanation where a chart or table would be.
-fn info(id: &'static str, text: impl Into<SharedString>) -> Div {
-    div().w_full().child(Alert::info(id, text.into()).small())
-}
-
 /// The summary line above the tab bar.
 pub(crate) fn summary(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> Div {
     let scope = scope_ids(window);
@@ -246,7 +241,7 @@ pub(crate) fn panel(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWind
         "tools" => tools_tab(window, &visible, cx),
         "events" => events_tab(window, &visible, cx),
         "timeline" => timeline_tab(window, &visible, cx),
-        _ => convo::conversation(window, &visible, cx),
+        _ => convo::conversation(window, &visible, cx).into_any_element(),
     };
     v_flex()
         .w_full()
@@ -375,7 +370,7 @@ fn timeline_tab(
     window: &PromptscopeWindow,
     visible: &[usize],
     cx: &mut Context<PromptscopeWindow>,
-) -> Div {
+) -> AnyElement {
     let entries = &window.trajectory;
     let start = origin(entries);
     let timed: Vec<usize> = visible
@@ -384,14 +379,16 @@ fn timeline_tab(
         .filter(|&index| entries[index].at.is_some())
         .collect();
     if timed.is_empty() {
-        return info(
+        return Alert::info(
             "timeline-empty",
             if visible.is_empty() {
                 "No event matches the filters."
             } else {
                 "This log has no clock, so there is no timeline. The Events tab lists the order."
             },
-        );
+        )
+        .small()
+        .into_any_element();
     }
     let (places, cut) = squeezed(entries, &timed, start);
     let offset = |index: usize| places.get(&index).copied().unwrap_or(0);
@@ -582,6 +579,7 @@ fn timeline_tab(
                 .and_then(|index| entries.get(index))
                 .map(|entry| entry_details(entry, start)),
         )
+        .into_any_element()
 }
 
 /// One event, in full.
@@ -617,7 +615,7 @@ fn context_tab(
     window: &PromptscopeWindow,
     scope: &[usize],
     cx: &mut Context<PromptscopeWindow>,
-) -> Div {
+) -> AnyElement {
     let entries = &window.trajectory;
     let start = origin(entries);
     let points: Vec<(usize, i64)> = scope
@@ -625,10 +623,9 @@ fn context_tab(
         .filter_map(|&index| entries[index].tokens.map(|tokens| (index, tokens)))
         .collect();
     if points.len() < 3 {
-        return info(
+        return Alert::info(
             "context-empty",
-            "This log records too few prompt sizes to chart. Grok, Pi, OMP, Devin and DSH record them.",
-        );
+            "This log records too few prompt sizes to chart. Grok, Pi, OMP, Devin and DSH record them.").small().into_any_element();
     }
     let stride = points.len().div_ceil(POINTS);
     let data: Vec<(String, f64)> = points
@@ -687,18 +684,7 @@ fn context_tab(
                 cx,
             ))
         })
-}
-
-/// A column of numbers.
-fn head(name: &'static str, width: u32) -> Head {
-    Head {
-        name,
-        width: Some(width),
-    }
-}
-
-fn name_head(name: &'static str) -> Head {
-    Head { name, width: None }
+        .into_any_element()
 }
 
 /// Where the tool time went: one row per tool.
@@ -706,7 +692,7 @@ fn tools_tab(
     window: &PromptscopeWindow,
     visible: &[usize],
     cx: &mut Context<PromptscopeWindow>,
-) -> Div {
+) -> AnyElement {
     #[derive(Default)]
     struct Total {
         calls: i64,
@@ -736,7 +722,9 @@ fn tools_tab(
         total.slowest = total.slowest.max(entry.duration_ms.unwrap_or(0));
     }
     if totals.is_empty() {
-        return info("tools-empty", "No tool call matches the filters.");
+        return Alert::info("tools-empty", "No tool call matches the filters.")
+            .small()
+            .into_any_element();
     }
     totals.sort_by_key(|(_, total)| std::cmp::Reverse((total.millis, total.calls)));
     let rows = totals
@@ -763,16 +751,26 @@ fn tools_tab(
         &window.tables.trail_tools,
         "Tool time",
         vec![
-            name_head("Tool"),
-            head("Calls", 70),
-            head("Total", 90),
-            head("Slowest", 90),
+            Head("Tool", None),
+            Head("Calls", Some(70)),
+            Head("Total", Some(90)),
+            Head("Slowest", Some(90)),
         ],
         rows,
         window.detail_width(),
         cx,
     )
+    .into_any_element()
 }
+
+/// The Events table's columns, the widest of the tables.
+pub(crate) const EVENT_HEADS: [Head; 5] = [
+    Head("Turn", Some(60)),
+    Head("Start", Some(100)),
+    Head("Kind", Some(110)),
+    Head("Took", Some(80)),
+    Head("Message", None),
+];
 
 /// Every event. The table sorts on a header and draws only the rows in view,
 /// so a long session stays quick.
@@ -780,11 +778,13 @@ fn events_tab(
     window: &PromptscopeWindow,
     visible: &[usize],
     cx: &mut Context<PromptscopeWindow>,
-) -> Div {
+) -> AnyElement {
     let entries = &window.trajectory;
     let start = origin(entries);
     if visible.is_empty() {
-        return info("events-empty", "No event matches the filters.");
+        return Alert::info("events-empty", "No event matches the filters.")
+            .small()
+            .into_any_element();
     }
     let rows = visible
         .iter()
@@ -817,17 +817,12 @@ fn events_tab(
     tables::table(
         &window.tables.events,
         "Events",
-        vec![
-            head("Turn", 60),
-            head("Start", 100),
-            head("Kind", 110),
-            head("Took", 80),
-            name_head("Message"),
-        ],
+        EVENT_HEADS.to_vec(),
         rows,
         window.detail_width(),
         cx,
     )
+    .into_any_element()
 }
 
 // ------------------------------------------------------------------- prompt
@@ -875,7 +870,6 @@ pub(crate) fn prompt_section(
         .unwrap_or(0);
     let tabs = TabBar::new("prompt-tabs")
         .underline()
-        .menu(true)
         .selected_index(selected)
         .children(PROMPT_TABS.iter().map(|(id, label)| {
             let n = match *id {
@@ -895,10 +889,9 @@ pub(crate) fn prompt_section(
         "skills" => skills_table(window, cx),
         "mcp" => mcp_table(window, cx),
         "tools" => tool_cost_table(window, cx),
-        "notes" => notes_list(analysis),
+        "notes" => notes_list(analysis).into_any_element(),
         _ => standing_table(window, total, cx),
-    }
-    .into_any_element();
+    };
     body.child(ui::heading("Prompt breakdown"))
         .child(ui::note(line.join(" · "), cx))
         .child(tabs)
@@ -914,10 +907,12 @@ fn standing_table(
     window: &PromptscopeWindow,
     total: i64,
     cx: &mut Context<PromptscopeWindow>,
-) -> Div {
+) -> AnyElement {
     let analysis = &window.analysis;
     if analysis.standing.is_empty() {
-        return info("standing-empty", "This log records no standing prompt.");
+        return Alert::info("standing-empty", "This log records no standing prompt.")
+            .small()
+            .into_any_element();
     }
     let rows = analysis
         .standing
@@ -935,20 +930,23 @@ fn standing_table(
         &window.tables.standing,
         "Standing prompt",
         vec![
-            name_head("Part"),
-            head("Est. tokens", 110),
-            head("Share", 80),
+            Head("Part", None),
+            Head("Est. tokens", Some(110)),
+            Head("Share", Some(80)),
         ],
         rows,
         window.detail_width(),
         cx,
     )
+    .into_any_element()
 }
 
-fn skills_table(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> Div {
+fn skills_table(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> AnyElement {
     let analysis = &window.analysis;
     if analysis.skills.is_empty() {
-        return info("skills-empty", "No skill catalog in this log.");
+        return Alert::info("skills-empty", "No skill catalog in this log.")
+            .small()
+            .into_any_element();
     }
     // DSH records no SKILL.md path, so it cannot say what was opened. A log that can
     // gives either a file size or a read count for some skill.
@@ -973,10 +971,10 @@ fn skills_table(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>)
             cells
         })
         .collect();
-    let mut heads = vec![name_head("Skill"), head("In prompt", 100)];
+    let mut heads = vec![Head("Skill", None), Head("In prompt", Some(100))];
     if tracked {
-        heads.push(head("Opened", 80));
-        heads.push(head("SKILL.md", 100));
+        heads.push(Head("Opened", Some(80)));
+        heads.push(Head("SKILL.md", Some(100)));
     }
     let caption = if tracked {
         format!(
@@ -1001,12 +999,15 @@ fn skills_table(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>)
             window.detail_width(),
             cx,
         ))
+        .into_any_element()
 }
 
-fn mcp_table(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> Div {
+fn mcp_table(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> AnyElement {
     let analysis = &window.analysis;
     if analysis.mcp.is_empty() {
-        return info("mcp-empty", "No MCP servers in this log.");
+        return Alert::info("mcp-empty", "No MCP servers in this log.")
+            .small()
+            .into_any_element();
     }
     let rows = analysis
         .mcp
@@ -1026,23 +1027,26 @@ fn mcp_table(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) ->
         &window.tables.mcp,
         "MCP servers",
         vec![
-            name_head("Server"),
-            head("Status", 110),
-            head("Tools", 70),
-            head("In prompt", 100),
+            Head("Server", None),
+            Head("Status", Some(110)),
+            Head("Tools", Some(70)),
+            Head("In prompt", Some(100)),
         ],
         rows,
         window.detail_width(),
         cx,
     )
+    .into_any_element()
 }
 
 /// Every tool by what it costs: its schema rides in every request, its results
 /// ride in the transcript.
-fn tool_cost_table(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> Div {
+fn tool_cost_table(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>) -> AnyElement {
     let analysis = &window.analysis;
     if analysis.tools.is_empty() {
-        return info("cost-empty", "No tool data in this log.");
+        return Alert::info("cost-empty", "No tool data in this log.")
+            .small()
+            .into_any_element();
     }
     let rows = analysis
         .tools
@@ -1060,15 +1064,16 @@ fn tool_cost_table(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindo
         &window.tables.tool_cost,
         "Tool cost",
         vec![
-            name_head("Tool"),
-            head("Calls", 70),
-            head("Definition", 100),
-            head("Results", 100),
+            Head("Tool", None),
+            Head("Calls", Some(70)),
+            Head("Definition", Some(100)),
+            Head("Results", Some(100)),
         ],
         rows,
         window.detail_width(),
         cx,
     )
+    .into_any_element()
 }
 
 fn notes_list(analysis: &Analysis) -> Div {
