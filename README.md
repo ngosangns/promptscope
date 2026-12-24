@@ -100,6 +100,19 @@ promptscope update
 
 `promptscope update` only replaces a symlink created by that install. It checks the GitHub `sha256` digest of both the CLI and the updater, runs `--version` on the new build, then renames the file into place. It never overwrites a running inode. It never downgrades, except `--force` when the version is equal to the current one. `--json` prints the result as JSON. The updater only supports darwin-arm64. A `cargo run` build has no updater next to it and `update` fails with a message saying so.
 
+## Window app (macOS, Apple silicon)
+
+One command installs `promptscope` and `Promptscope.app` into `~/Applications`, without sudo, after checking both against the release's `SHA256SUMS`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ngosangns/promptscope/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ngosangns/promptscope/main/install.sh | bash -s -- --cli-only
+```
+
+- **Update:** quit the app, then `promptscope update`. It updates the command and, when it is installed, the app.
+- **Remove:** end the command with `bash -s -- --uninstall-app` (the app and its window settings) or `bash -s -- --uninstall` (the app and the command). Your promptscope data is kept.
+- **Not notarised:** the app is ad hoc signed and Apple has not checked it. macOS warns about files marked as downloaded (quarantine), which a browser does and `curl` does not, so the one-line install opens without the warning. A zip downloaded in a browser is blocked until you allow it in System Settings > Privacy & Security.
+
 ## Build and install
 
 Requires macOS, Rust (stable), Go and [Task](https://taskfile.dev). From the repo directory:
@@ -234,7 +247,7 @@ These call `scripts/dev-cargo.sh`, which uses `forge` when it is installed and `
 cargo run --release                          # run from source
 ```
 
-`task dev:install` at the repository root installs "Promptscope Dev.app" into `~/Applications`; it needs `ns-gpui` checked out beside this repository. `ns-gpui` is a private repository, so building the window needs access to it. No release carries the window.
+`task dev:install` at the repository root installs "Promptscope Dev.app" into `~/Applications`; it needs `ns-gpui` checked out beside this repository. `ns-gpui` is a private repository, so building the window needs access to it. Releases carry it as a zip (see "Window app").
 
 The window's session library does not list Qoder sessions yet; the CLI does.
 

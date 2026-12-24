@@ -141,7 +141,10 @@ pub fn scan(home: &Path) -> Library {
 }
 
 pub fn load_digests(home: &Path) -> HashMap<String, Digest> {
-    let path = home.join("Library/Application Support/Promptscope/digests.json");
+    let path = home
+        .join("Library/Application Support")
+        .join(crate::settings::data_dir())
+        .join("digests.json");
     let Ok(text) = fs::read_to_string(path) else {
         return HashMap::new();
     };

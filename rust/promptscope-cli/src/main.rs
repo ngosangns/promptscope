@@ -2,7 +2,7 @@ use promptscope_core::{
     log, log_debug, log_error, log_info, run_watch, Action, LogConfig, PromptscopeDispatch,
     PromptscopeEnvironment,
 };
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -46,6 +46,9 @@ fn main() {
             std::process::exit(code);
         }
     };
+    if arguments.first().map(String::as_str) != Some("update") {
+        window_notice();
+    }
     let started = std::time::Instant::now();
     let environment = PromptscopeEnvironment::live();
     match PromptscopeDispatch::dispatch(&arguments, RELEASE_VERSION, &environment) {
@@ -77,6 +80,38 @@ fn main() {
             log_debug!("main", "exit code={code}");
             std::process::exit(code);
         }
+    }
+}
+
+/// Says once, in a terminal, how to add the window app. It covers the users
+/// whose older updater replaced the command and could not say so.
+fn window_notice() {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) || !std::io::stderr().is_terminal()
+    {
+        return;
+    }
+    let (Ok(exe), Some(home)) = (std::env::current_exe(), std::env::var_os("HOME")) else {
+        return;
+    };
+    let home = PathBuf::from(home);
+    let share = home.join(".local/share/promptscope");
+    let installed = matches!(
+        (exe.canonicalize(), share.join("bin").canonicalize()),
+        (Ok(exe), Ok(bin)) if exe.starts_with(&bin)
+    );
+    if !installed || home.join("Applications/Promptscope.app").exists() {
+        return;
+    }
+    let marker = share.join("window-notice");
+    if std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker)
+        .is_ok()
+    {
+        eprintln!(
+            "The Promptscope window app is not installed. To add it: curl -fsSL https://raw.githubusercontent.com/ngosangns/promptscope/main/install.sh | bash"
+        );
     }
 }
 
