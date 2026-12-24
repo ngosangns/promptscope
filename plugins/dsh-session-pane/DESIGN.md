@@ -84,7 +84,3 @@ A third rule: the desktop app runs no bundle watcher. An edit to `client.js` doe
 ## Open questions and risks
 
 - The guide icon is a component from this package, not a host primitive. It renders in the harness but has not been seen in the real guide card.
-
-## Next implementation step
-
-Done. The live Client lists `@local/dsh-session-pane/session` as an active occupant of both `sidebar.right.pane.tab` and its title seat.

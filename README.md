@@ -78,7 +78,20 @@ darwin-arm64 build: <https://github.com/ngosangns/promptscope/releases/latest>
 
 A release has three assets: `promptscope-vX.Y.Z-darwin-arm64` (the CLI), `promptscope-update-vX.Y.Z-darwin-arm64` (the updater) and `SHA256SUMS`. `task release:build` runs the tests and writes them to `dist/`. `task release:publish` publishes that release. Pushing a `v*` tag makes GitHub Actions run the same script.
 
-The first install puts the binary at `~/.local/share/promptscope/bin/promptscope-X.Y.Z` and points `~/.local/bin/promptscope` at it. Next to it sits `promptscope-update-X.Y.Z`. After that:
+First install. The CLI and the updater go side by side, and `~/.local/bin/promptscope` points at the CLI:
+
+```bash
+VER=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/ngosangns/promptscope/releases/latest | sed 's#.*/v##')
+mkdir -p ~/.local/share/promptscope/bin ~/.local/bin
+for name in promptscope promptscope-update; do
+  curl -fsSL -o ~/.local/share/promptscope/bin/$name-$VER \
+    https://github.com/ngosangns/promptscope/releases/download/v$VER/$name-v$VER-darwin-arm64
+  chmod 755 ~/.local/share/promptscope/bin/$name-$VER
+done
+ln -sfn ../share/promptscope/bin/promptscope-$VER ~/.local/bin/promptscope
+```
+
+To update:
 
 ```bash
 promptscope update --check
@@ -219,8 +232,11 @@ These call `scripts/dev-cargo.sh`, which uses `forge` when it is installed and `
 
 ```bash
 cargo run --release                          # run from source
-task dev:install:promptscope                 # installs "Promptscope Dev.app" into ~/Applications
 ```
+
+`task dev:install` at the repository root installs "Promptscope Dev.app" into `~/Applications`; it needs `ns-gpui` checked out beside this repository. `ns-gpui` is a private repository, so building the window needs access to it. No release carries the window.
+
+The window's session library does not list Qoder sessions yet; the CLI does.
 
 Navigation:
 
