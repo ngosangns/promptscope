@@ -115,6 +115,7 @@ func Run(ctx context.Context, opts Options) error {
 		currentVersion:    opts.Version,
 		currentExe:        currentExe,
 		layout:            layoutFromHome(home),
+		home:              home,
 		platformSupported: platformSupported,
 	}
 	code := runWith(ctx, env, transport, smoke, out, errOut, opts.Force)
@@ -129,6 +130,7 @@ type updateEnv struct {
 	currentVersion    string
 	currentExe        string
 	layout            layout
+	home              string
 	platformSupported bool
 }
 
@@ -200,7 +202,10 @@ func runWith(
 		default:
 			human = fmt.Sprintf("%s %s is newer than the latest release %s", app.name, current, latest)
 		}
-		return succeed(out, errOut, flags.json, report, human)
+		if semver.Compare("v"+latest, "v"+current) < 0 {
+			return succeed(out, errOut, flags.json, report, human)
+		}
+		return finishWindow(ctx, env, flags, transport, document, report, human, out, errOut)
 	}
 
 	lock, err := acquireUpdateLock(env.layout.dir)
@@ -272,7 +277,7 @@ func runWith(
 	} else {
 		human = fmt.Sprintf("reinstalled %s %s", app.name, latest)
 	}
-	return succeed(out, errOut, flags.json, report, human)
+	return finishWindow(ctx, env, flags, transport, document, report, human, out, errOut)
 }
 
 // stageVerified downloads url to dest, checks size and sha256, and marks it
@@ -328,6 +333,7 @@ type report struct {
 	asset           *string
 	installPath     string
 	err             *string
+	app             *windowReport
 }
 
 func reportBase(env updateEnv, release *Release) report {
@@ -385,6 +391,9 @@ func jsonReport(r report) string {
 		{"updateAvailable", r.updateAvailable},
 		{"asset", r.asset},
 		{"installPath", r.installPath},
+	}
+	if r.app != nil {
+		pairs = append(pairs, pair{"app", r.app})
 	}
 	if r.err != nil {
 		pairs = append(pairs, pair{"error", *r.err})

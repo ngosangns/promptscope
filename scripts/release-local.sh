@@ -83,7 +83,12 @@ After the first install, \`promptscope update\` downloads both assets, checks th
 NOTES
 
 if [[ "${1:-}" == "--publish" ]]; then
+  # A draft: ns-gpui's scripts/release-app.sh adds the window app and publishes it.
   if gh release view "$TAG" >/dev/null 2>&1; then
+    if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]]; then
+      echo "${TAG} is already published; release a new version instead" >&2
+      exit 1
+    fi
     echo "Release ${TAG} exists; uploading assets..."
     gh release upload "$TAG" \
       "${OUTDIR}/${CLI_ASSET}" \
@@ -97,11 +102,12 @@ if [[ "${1:-}" == "--publish" ]]; then
       "${OUTDIR}/${CLI_ASSET}" \
       "${OUTDIR}/promptscope-update-v${VER}-darwin-arm64" \
       "${OUTDIR}/SHA256SUMS" \
+      --draft \
       --target "$(git rev-parse HEAD)" \
       --title "promptscope ${TAG}" \
       --notes-file "$NOTES_FILE"
   fi
-  echo "Published: https://github.com/ngosangns/promptscope/releases/tag/${TAG}"
+  echo "Draft ready: https://github.com/ngosangns/promptscope/releases/tag/${TAG}"
 else
   echo "Dry build only. Pass --publish to create GitHub release ${TAG}."
 fi

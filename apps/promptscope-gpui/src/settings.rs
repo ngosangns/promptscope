@@ -54,8 +54,19 @@ impl AppSettings {
     /// `~/Library/Application Support/Promptscope/settings.json`.
     pub fn path() -> PathBuf {
         ns_ui::home_dir()
-            .join("Library/Application Support/Promptscope")
+            .join("Library/Application Support")
+            .join(data_dir())
             .join("settings.json")
+    }
+}
+
+/// The folder under Application Support. A Dev window keeps its own, so it
+/// never rewrites the release app's files.
+pub fn data_dir() -> &'static str {
+    if ns_ui::is_dev_build() {
+        "Promptscope Dev"
+    } else {
+        "Promptscope"
     }
 }
 

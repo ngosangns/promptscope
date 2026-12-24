@@ -26,6 +26,17 @@
       "type": "string",
       "description": "Symlink path before a release is known, otherwise the versioned path the updater would install."
     },
+    "app": {
+      "type": "object",
+      "description": "The window app, when it is installed.",
+      "additionalProperties": false,
+      "required": ["path", "installed", "updated"],
+      "properties": {
+        "path": {"type": "string"},
+        "installed": {"type": "string"},
+        "updated": {"type": "boolean"}
+      }
+    },
     "error": {
       "type": "string",
       "description": "Present only when the update failed. Omitted on success. Never null."
