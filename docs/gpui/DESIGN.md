@@ -5,8 +5,8 @@ page says which one does what, so a change does not grow a hand-made copy of one
 
 ## Rules
 
-- **Colours** come from the Kit theme. The palette, with the one blue accent every
-  app shares, lives in `ns-ui`'s `themes/gn-kit-theme.json` in `ns-gpui`. The app
+- **Colours** come from the Kit theme. The palette, with one accent per app (plum here)
+  and the same greys everywhere, lives in `ns-ui`'s `themes/gn-kit-theme.json` in `ns-gpui`. The app
   holds no colour literal. Accent-coloured text is `theme.link`: `theme.primary` is
   a fill, too dark to read as text in dark mode. A state is labelled with
   `ns_ui::soft_tag`, a tint of its colour, not a solid Kit tag.
