@@ -28,11 +28,17 @@ echo "Testing analyzer..."
 (cd rust && cargo test -p promptscope-core -p promptscope-cli)
 
 echo "Building CLI..."
+# Panic messages carry source paths: keep this machine's folders out of the download.
+RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$ROOT=/build/promptscope" \
 PROMPTSCOPE_RELEASE_VERSION="$VER" cargo build --manifest-path rust/Cargo.toml --release -p promptscope-cli
 CLI_BIN="rust/target/release/promptscope"
 cp "$CLI_BIN" "${OUTDIR}/${CLI_ASSET}"
 chmod +x "${OUTDIR}/${CLI_ASSET}"
 
+if LC_ALL=C grep -aqE "($HOME|$ROOT)/" "${OUTDIR}/${CLI_ASSET}"; then
+  echo "the CLI contains paths of this machine" >&2
+  exit 1
+fi
 printed="$("${OUTDIR}/${CLI_ASSET}" --version)"
 [[ "$printed" == "promptscope ${VER}" ]] || { echo "CLI printed '${printed}', expected 'promptscope ${VER}'" >&2; exit 1; }
 set +e
