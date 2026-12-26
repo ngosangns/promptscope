@@ -2,6 +2,10 @@
 
 Older versions: https://github.com/ngosangns/promptscope/releases
 
+## Unreleased
+
+- **Fixed:** the hidden folder a killed `promptscope update` left in `~/Applications` is removed by a later update, after a day.
+
 ## 0.5.0
 
 - **Changed:** the window has a new colour palette, built on Radix Colors, in light and dark.
