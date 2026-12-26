@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization as _;
 
 #[derive(Clone)]
 pub struct Session {
@@ -36,11 +37,17 @@ impl Session {
             self.title.len() + self.cwd.len() + self.id.len() + self.model.len() + self.agent.len(),
         );
         for field in [&self.title, &self.cwd, &self.id, &self.model, &self.agent] {
-            key.extend(field.chars().flat_map(char::to_lowercase));
+            key.push_str(&fold(field));
             key.push('\0');
         }
         key
     }
+}
+
+/// How a search compares text: lower case, one spelling per accented letter.
+/// macOS paths and some agents store Vietnamese decomposed; typing composes it.
+pub fn fold(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).nfc().collect()
 }
 
 /// Fills `search_key` once for every session, after a scan or a load.
@@ -380,7 +387,7 @@ fn scan_kiro_cli(root: &Path, out: &mut Vec<Session>) -> u32 {
 fn grok_prompt_title(path: &Path) -> Option<String> {
     let file = fs::File::open(path).ok()?;
     let mut taken = 0usize;
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
+    for line in text_lines(file) {
         taken += line.len();
         if taken > 400_000 {
             break;
@@ -408,7 +415,7 @@ fn grok_prompt_title(path: &Path) -> Option<String> {
 fn cli_prompt_title(path: &Path) -> Option<String> {
     let file = fs::File::open(path).ok()?;
     let mut taken = 0usize;
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
+    for line in text_lines(file) {
         taken += line.len();
         if taken > 64_000 {
             break;
@@ -512,7 +519,7 @@ fn read_pi_header(path: &Path) -> PiHeader {
     let mut has_title = false;
     let mut has_session = false;
     let mut has_model = false;
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
+    for line in text_lines(file) {
         taken += line.len();
         if taken > 256 * 1024 {
             break;
@@ -815,13 +822,28 @@ fn dsh_text(path: &Path) -> String {
     if path.extension().and_then(|ext| ext.to_str()) == Some("zstd") {
         return zstd_first_line(path);
     }
-    // The session row is the first line of a plain log too.
-    fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .next()
-        .unwrap_or("")
-        .to_string()
+    let Ok(file) = fs::File::open(path) else {
+        return String::new();
+    };
+    // Up to the first turn: the list needs it to tell a real session from an
+    // empty one, and nothing after it.
+    let mut taken = String::new();
+    for line in text_lines(file) {
+        taken.push_str(&line);
+        taken.push('\n');
+        if line.contains("\"turn/start\"") {
+            break;
+        }
+    }
+    taken
+}
+
+/// Lines of a log. A bad byte spoils its own line, not the rest of the read.
+fn text_lines(file: fs::File) -> impl Iterator<Item = String> {
+    BufReader::new(file)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .map(|line| String::from_utf8_lossy(&line).into_owned())
 }
 
 /// The library list only needs the session row. `zstd` is not at a fixed path.
@@ -958,7 +980,7 @@ fn claude_header(path: &Path) -> ClaudeHeader {
     };
     let mut taken = 0usize;
     let mut query = String::new();
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
+    for line in text_lines(file) {
         taken += line.len();
         if taken > 512 * 1024 {
             break;
@@ -1201,7 +1223,7 @@ fn cursor_title(path: &Path) -> Option<String> {
         return None;
     };
     let mut taken = 0usize;
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
+    for line in text_lines(file) {
         taken += line.len();
         if taken > 512 * 1024 {
             break;
@@ -1297,7 +1319,7 @@ pub fn is_temporary(cwd: &str) -> bool {
 
 pub fn short_cwd(cwd: &str) -> String {
     if cwd.is_empty() {
-        "(empty)".into()
+        "(no workspace)".into()
     } else {
         ns_ui::path_name(cwd)
     }
@@ -1555,5 +1577,50 @@ mod tests {
         assert!(!is_temporary("/Users/me/project"));
         let unix = unix_rfc3339("1970-01-01T00:00:00Z").unwrap();
         assert!(unix.abs() < 0.001);
+    }
+
+    fn home(name: &str, rel: &str, bytes: &[u8]) -> PathBuf {
+        let home =
+            std::env::temp_dir().join(format!("promptscope-scan-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let path = home.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+        home
+    }
+
+    #[test]
+    fn a_plain_dsh_log_is_listed() {
+        let log = concat!(
+            r#"{"type":"session","version":4,"id":"d1","cwd":"/work/app"}"#,
+            "\n",
+            r#"{"type":"user/message","data":{"source":{"kind":"user"},"content":"explain"}}"#,
+            "\n",
+            r#"{"type":"turn/start","data":{}}"#,
+            "\n",
+        );
+        let home = home(
+            "dsh",
+            ".dsh/sessions/--w--/d1/session.v4.jsonl",
+            log.as_bytes(),
+        );
+        let library = scan(&home);
+        assert_eq!(library.skipped, 0);
+        assert_eq!(library.sessions.len(), 1);
+        assert_eq!(library.sessions[0].title, "explain");
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_bad_byte_does_not_end_the_header_read() {
+        let mut log = b"{\"type\":\"progress\",\"text\":\"\xff\"}\n".to_vec();
+        log.extend_from_slice(
+            br#"{"type":"user","sessionId":"c1","cwd":"/work/app","message":{"content":"still here"}}"#,
+        );
+        let home = home("bad-byte", ".claude/projects/-work-app/c1.jsonl", &log);
+        let library = scan(&home);
+        assert_eq!(library.sessions[0].title, "still here");
+        assert_eq!(library.sessions[0].cwd, "/work/app");
+        let _ = fs::remove_dir_all(home);
     }
 }

@@ -68,6 +68,13 @@ tasks:
       - go vet ./...
       - go test ./...
 
+  uat:
+    desc: User journeys on the built CLI and window over invented sessions (screenshots in uat/.work/shots)
+    cmds:
+      - PROMPTSCOPE_RELEASE_VERSION="$(tr -d '[:space:]' < VERSION)" cargo build --manifest-path rust/Cargo.toml --release -p promptscope-cli
+      - cd apps/promptscope-gpui && cargo build --release --locked --features devtools
+      - PYTHONDONTWRITEBYTECODE=1 python3 uat/run.py {{.CLI_ARGS}}
+
   dev:build:
     desc: Debug-build the window (Forge when installed, else Cargo)
     dir: apps/promptscope-gpui

@@ -1161,7 +1161,7 @@ impl PromptscopeWindow {
 
     /// Shows what an update check or install reported, as status text and a toast.
     fn finish_update(&mut self, raw: &str, cx: &mut Context<Self>) {
-        let report = ns_ui::parse_update("promptscope", raw);
+        let report = ns_ui::parse_update("promptscope", embedded_json(raw));
         self.status = report.text.clone();
         self.update_text = report.text.clone();
         self.update_ready = report.available;
@@ -1232,6 +1232,26 @@ impl PromptscopeWindow {
     fn set_time_range(&mut self, range: SharedString) {
         self.time_range = range;
         self.refilter();
+    }
+}
+
+/// The message and hint of the CLI's `--json` error object.
+fn cli_error(raw: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(embedded_json(raw)).ok()?;
+    let error = value.get("error")?;
+    let message = error.get("message")?.as_str()?;
+    Some(match error.get("hint").and_then(Value::as_str) {
+        Some(hint) if !hint.is_empty() => format!("{message}\n{hint}"),
+        _ => message.to_string(),
+    })
+}
+
+/// The JSON inside what running the CLI gave back: a failed run adds an
+/// `exit 1` line, which would otherwise make the whole reply the message.
+fn embedded_json(raw: &str) -> &str {
+    match (raw.find('{'), raw.rfind('}')) {
+        (Some(from), Some(to)) if from < to => &raw[from..=to],
+        _ => raw,
     }
 }
 
@@ -1669,7 +1689,7 @@ fn filter_sessions(
     missing: Option<&HashSet<String>>,
     since: f64,
 ) -> Vec<usize> {
-    let needle = query.trim().to_lowercase();
+    let needle = scan::fold(query.trim());
     let mut indexes: Vec<usize> = sessions
         .iter()
         .enumerate()
@@ -1831,6 +1851,9 @@ pub(crate) fn report_failure(raw: &str, trail: &[Trail]) -> String {
     match serde_json::from_str::<Value>(raw) {
         Ok(_) => String::new(),
         Err(_) if trail.is_empty() => {
+            if let Some(reason) = cli_error(raw) {
+                return ui::clip(&reason, 400);
+            }
             let reason = raw.trim();
             if reason.is_empty() {
                 "promptscope returned nothing for this session.".to_string()
@@ -3310,6 +3333,41 @@ mod tax_equivalence {
 #[cfg(test)]
 mod time_filter {
     use super::{Session, filter_sessions, since_of};
+
+    #[test]
+    fn a_search_finds_vietnamese_stored_decomposed() {
+        let mut sessions = vec![session("a", 1.0)];
+        // "ti\u{1ebf}ng Vi\u{1ec7}t" as separate letters and marks.
+        sessions[0].title = "Kie\u{302}\u{309}m tie\u{302}\u{301}ng Vie\u{302}\u{323}t".into();
+        crate::scan::prepare_search_keys(&mut sessions);
+        for query in [
+            "ti\u{1ebf}ng vi\u{1ec7}t",
+            "TIE\u{302}\u{301}NG",
+            "Ki\u{1ec3}m",
+        ] {
+            let found = crate::filter_sessions(&sessions, query, None, None, false, None, 0.0);
+            assert_eq!(found, [0], "{query}");
+        }
+    }
+
+    #[test]
+    fn a_failed_update_check_shows_its_reason_alone() {
+        let raw =
+            "{\"current\":\"0.3.0\",\"latest\":null,\"error\":\"GitHub request failed\"}\nexit 1";
+        let report = ns_ui::parse_update("promptscope", crate::embedded_json(raw));
+        assert_eq!(report.text, "GitHub request failed");
+        assert_eq!(crate::embedded_json("not found"), "not found");
+    }
+
+    #[test]
+    fn an_unreadable_session_shows_the_message_not_the_envelope() {
+        let raw = "{\"error\":{\"code\":\"protocol\",\"exit\":4,\"message\":\"could not parse the log\",\"hint\":\"not a devin log\"}}\nexit 4";
+        assert_eq!(
+            crate::report_failure(raw, &[]),
+            "could not parse the log\nnot a devin log"
+        );
+        assert_eq!(crate::report_failure("no such file", &[]), "no such file");
+    }
 
     fn session(id: &str, updated: f64) -> Session {
         Session {
