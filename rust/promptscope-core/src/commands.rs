@@ -417,8 +417,8 @@ impl ListOptions {
             .collect();
         rows.sort_by(|left, right| match (left.updated_at, right.updated_at) {
             (Some(l), Some(r)) if l != r => r.cmp(&l),
-            (None, Some(_)) => std::cmp::Ordering::Less,
-            (Some(_), None) => std::cmp::Ordering::Greater,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(_), None) => std::cmp::Ordering::Less,
             _ => left.id.cmp(&right.id),
         });
         if let Some(limit) = self.limit {
@@ -482,12 +482,13 @@ fn parse_since(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
             if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) {
                 let count: i64 = number.parse().ok()?;
                 let seconds = match unit {
-                    'd' => count * 86_400,
-                    'h' => count * 3_600,
-                    'm' => count * 60,
-                    _ => 0,
-                };
-                return Some(now - Duration::seconds(seconds));
+                    'd' => count.checked_mul(86_400),
+                    'h' => count.checked_mul(3_600),
+                    'm' => count.checked_mul(60),
+                    _ => Some(0),
+                }?;
+                return Duration::try_seconds(seconds)
+                    .and_then(|span| now.checked_sub_signed(span));
             }
         }
     }
@@ -1604,4 +1605,87 @@ fn api_text(
         lines.push(format!("  {}", spec.line()));
     }
     format!("{}\n", lines.join("\n"))
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn reference() -> impl Strategy<Value = SessionRef> {
+        (
+            "[abc]{1,2}",
+            prop::option::of(0_i64..5),
+            any::<(bool, bool, bool)>(),
+            prop::sample::select(vec!["/w", "/w/a", "/wa", "/x"]),
+        )
+            .prop_map(|(id, at, (subagent, temporary, grok), cwd)| SessionRef {
+                id,
+                source: if grok {
+                    AgentSource::Grok
+                } else {
+                    AgentSource::Pi
+                },
+                session_id: String::new(),
+                title: String::new(),
+                cwd: cwd.into(),
+                model: None,
+                agent: None,
+                created_at: None,
+                updated_at: at.and_then(|at| DateTime::from_timestamp(at, 0)),
+                locator: String::new(),
+                transcript_bytes: 0,
+                is_subagent: subagent,
+                is_temporary: temporary,
+                context_percent: None,
+                fingerprint: String::new(),
+            })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+        /// `sessions list`: the filters, then newest first with sessions that
+        /// have no time last, then the limit.
+        #[test]
+        fn the_list_is_the_filtered_sessions_newest_first(
+            sessions in prop::collection::vec(reference(), 0..12),
+            since in prop::option::of(0_i64..5),
+            limit in prop::option::of(1_usize..5),
+            cwd in prop::option::of(prop::sample::select(vec!["/w", "/w/", "/w/a/..", "/x"])),
+            grok_only in any::<bool>(),
+            (include_subagents, include_temporary) in any::<(bool, bool)>(),
+        ) {
+            let options = ListOptions {
+                source: grok_only.then_some(AgentSource::Grok),
+                since: since.and_then(|at| DateTime::from_timestamp(at, 0)),
+                cwd: cwd.map(String::from),
+                query: None,
+                limit,
+                include_subagents,
+                include_temporary,
+            };
+            let mut expected: Vec<&SessionRef> = sessions
+                .iter()
+                .filter(|s| include_subagents || !s.is_subagent)
+                .filter(|s| include_temporary || !s.is_temporary)
+                .filter(|s| !grok_only || s.source == AgentSource::Grok)
+                .filter(|s| since.is_none_or(|at| s.updated_at.is_some_and(|u| u.timestamp() >= at)))
+                .filter(|s| match cwd {
+                    None => true,
+                    Some("/x") => s.cwd == "/x",
+                    Some(_) => s.cwd == "/w" || s.cwd == "/w/a",
+                })
+                .collect();
+            expected.sort_by_key(|s| {
+                (s.updated_at.is_none(), std::cmp::Reverse(s.updated_at), s.id.clone())
+            });
+            expected.truncate(limit.unwrap_or(usize::MAX));
+            let key = |s: &SessionRef| (s.id.clone(), s.updated_at);
+            prop_assert_eq!(
+                options.apply(sessions.clone()).iter().map(key).collect::<Vec<_>>(),
+                expected.into_iter().map(key).collect::<Vec<_>>()
+            );
+        }
+    }
 }

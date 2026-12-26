@@ -16,7 +16,7 @@ if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$jar"); else got=
 states=$(mktemp -d)
 trap 'rm -rf "$states"' EXIT
 status=0
-for module in watch/Watch update/Update; do
+for module in watch/Watch update/Update window/Window; do
   dir=${module%/*}
   for cfg in "$dir"/*.cfg; do
     name=${cfg##*/}

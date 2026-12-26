@@ -130,25 +130,35 @@ impl ReportJSON {
             "transcript",
             "standing",
         ];
-        while encoded_count(&payload) > max_bytes {
-            let mut choice: Option<&str> = None;
+        // What each item adds to the document, so that dropping one costs no
+        // second encoding of everything else.
+        let mut lists: Vec<(&str, Vec<usize>)> = order
+            .into_iter()
+            .filter_map(|key| {
+                let list = payload.get(key).and_then(Value::as_array)?;
+                Some((key, list.iter().map(encoded_count).collect()))
+            })
+            .collect();
+        let mut total = encoded_count(&payload);
+        while total > max_bytes {
+            // The longest list; the first in `order` on a tie.
+            let mut choice: Option<&mut Vec<usize>> = None;
             let mut length = 0usize;
-            for key in order {
-                let Some(list) = payload.get(key).and_then(Value::as_array) else {
-                    continue;
-                };
-                if list.len() > length {
-                    choice = Some(key);
-                    length = list.len();
+            for (_, sizes) in &mut lists {
+                if sizes.len() > length {
+                    length = sizes.len();
+                    choice = Some(sizes);
                 }
             }
-            let Some(choice) = choice else { break };
-            let mut list = payload[choice].as_array().cloned().unwrap_or_default();
-            if list.is_empty() {
-                break;
+            let Some(sizes) = choice else { break };
+            let size = sizes.pop().unwrap_or(0);
+            // The item, and the comma before it when it was not alone.
+            total = total.saturating_sub(size + usize::from(!sizes.is_empty()));
+        }
+        for (key, sizes) in lists {
+            if let Some(list) = payload.get_mut(key).and_then(Value::as_array_mut) {
+                list.truncate(sizes.len());
             }
-            list.pop();
-            payload[choice] = Value::Array(list);
         }
         payload
     }

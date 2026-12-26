@@ -270,7 +270,7 @@ struct PromptscopeWindow {
     selected: Option<String>,
     report: String,
     trajectory: Vec<Trail>,
-    busy: bool,
+    jobs: Jobs,
     status: String,
     generation: u64,
     update_text: String,
@@ -385,6 +385,36 @@ const MEASURE_BATCH: Duration = Duration::from_millis(400);
 /// Reports kept for the Replay analysis panel. Older ones are read again.
 const REPLAY_REPORT_CACHE: usize = 32;
 
+/// Which background jobs the window is waiting for. Each ends only itself.
+#[derive(Clone, Copy, Default)]
+struct Jobs {
+    scan: bool,
+    /// An update check or install.
+    update: bool,
+}
+
+impl Jobs {
+    fn set_scanning(&mut self, on: bool) {
+        self.scan = on;
+    }
+
+    fn set_updating(&mut self, on: bool) {
+        self.update = on;
+    }
+
+    fn scanning(self) -> bool {
+        self.scan
+    }
+
+    fn updating(self) -> bool {
+        self.update
+    }
+
+    fn any(self) -> bool {
+        self.scanning() || self.updating()
+    }
+}
+
 impl PromptscopeWindow {
     fn new(
         window: &mut Window,
@@ -473,7 +503,10 @@ impl PromptscopeWindow {
             selected: None,
             report: String::new(),
             trajectory: Vec::new(),
-            busy: true,
+            jobs: Jobs {
+                scan: true,
+                update: false,
+            },
             status: "Scanning".into(),
             generation: 0,
             update_text: String::new(),
@@ -771,13 +804,13 @@ impl PromptscopeWindow {
                     return;
                 }
                 if failure.is_empty() {
-                    this.replay_reports.insert(report_id.clone(), report);
-                    while this.replay_reports.len() > REPLAY_REPORT_CACHE {
-                        let Some(old) = this.replay_reports.keys().next().cloned() else {
-                            break;
-                        };
-                        this.replay_reports.remove(&old);
-                    }
+                    replay::keep_report(
+                        &mut this.replay_reports,
+                        report_id.clone(),
+                        report,
+                        this.replay_selected.as_deref(),
+                        REPLAY_REPORT_CACHE,
+                    );
                 }
                 if this.replay_selected.as_deref() == Some(report_id.as_str()) {
                     this.replay_loading = None;
@@ -931,7 +964,7 @@ impl PromptscopeWindow {
     fn scan(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
-        self.busy = true;
+        self.jobs.set_scanning(true);
         self.report.clear();
         self.clear_trail();
         self.selected = None;
@@ -1209,8 +1242,6 @@ impl PromptscopeWindow {
                 }
                 this.trajectory = trail;
                 this.analysis = analysis;
-                this.busy = false;
-                this.status = "Ready".into();
                 cx.notify();
             })
             .ok();
@@ -1219,7 +1250,7 @@ impl PromptscopeWindow {
     }
 
     fn check_update(&mut self, cx: &mut Context<Self>) {
-        self.busy = true;
+        self.jobs.set_updating(true);
         self.status = "Checking for updates".into();
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -1232,7 +1263,7 @@ impl PromptscopeWindow {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.busy = false;
+                this.jobs.set_updating(false);
                 this.finish_update(&text, cx);
             })
             .ok();
@@ -1273,7 +1304,7 @@ impl PromptscopeWindow {
                 return;
             }
             this.update(cx, |this, cx| {
-                this.busy = true;
+                this.jobs.set_updating(true);
                 this.status = "Installing".into();
                 cx.notify();
             })
@@ -1284,7 +1315,7 @@ impl PromptscopeWindow {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.busy = false;
+                this.jobs.set_updating(false);
                 this.finish_update(&text, cx);
             })
             .ok();
@@ -1401,7 +1432,7 @@ fn apply_library(
         window.replay_loading = None;
         window.replay_error.clear();
     }
-    window.busy = false;
+    window.jobs.set_scanning(false);
     window.status = "Ready".into();
     window.filter_key.clear();
     // A fresh library invalidates every cached aggregate, the shown list
@@ -1640,7 +1671,7 @@ impl PromptscopeWindow {
                 switch(light, Self::set_light),
             ));
 
-        let busy = self.busy;
+        let busy = self.jobs.updating();
         let ready = self.update_ready;
         let update_entity = entity.clone();
         let status = if busy && self.status.contains("Install") {
@@ -1739,7 +1770,7 @@ impl Render for PromptscopeWindow {
 
         let main = if self.settings_open {
             self.settings_page(cx).into_any_element()
-        } else if self.busy && self.sessions.is_empty() {
+        } else if self.jobs.scanning() && self.sessions.is_empty() {
             views::loading("Scanning library…", 8).into_any_element()
         } else if self.replay_open {
             div()
@@ -1762,7 +1793,7 @@ impl Render for PromptscopeWindow {
             .left(
                 h_flex()
                     .gap_2()
-                    .when(self.busy, |row| row.child(Spinner::new().xsmall()))
+                    .when(self.jobs.any(), |row| row.child(Spinner::new().xsmall()))
                     .child(self.status.clone()),
             )
             .right(meta);
@@ -2727,7 +2758,7 @@ impl ns_ui::DevControl for PromptscopeWindow {
                     (tray_state_value(live), live_state_value(live))
                 };
                 Ok(prompt_state_value(&PromptDevState {
-                    busy: self.busy,
+                    busy: self.jobs.any(),
                     scans: self.generation,
                     sessions: self.sessions.len(),
                     shown: self.shown.len(),
@@ -3514,6 +3545,48 @@ mod time_filter {
         }
     }
 
+    /// Every library of four sessions over times around the edges, with and
+    /// without a clock: the Replay window ends at the newest shown session and
+    /// holds exactly the shown ones within the range.
+    #[test]
+    fn the_replay_window_holds_the_shown_sessions_in_range() {
+        use crate::replay::{ReplayWindow, range_secs};
+        let span = range_secs("6h");
+        let newest = 1_000_000.0;
+        let times = [
+            0.0,
+            newest - span - 1.0,
+            newest - span,
+            newest - 1.0,
+            newest,
+        ];
+        for code in 0..5_usize.pow(4) {
+            let sessions: Vec<Session> = (0..4)
+                .map(|at| session("s", times[code / 5_usize.pow(at) % 5]))
+                .collect();
+            for shown in [vec![0, 1, 2, 3], vec![3, 1], vec![]] {
+                let window = ReplayWindow::of(&sessions, &shown, "6h");
+                let end = shown
+                    .iter()
+                    .map(|&index: &usize| sessions[index].updated)
+                    .filter(|&at| at > 0.0)
+                    .max_by(f64::total_cmp);
+                let Some(end) = end else {
+                    assert!(window.is_none(), "{code} {shown:?}");
+                    continue;
+                };
+                let window = window.expect("a session has a clock");
+                assert_eq!((window.start, window.end), (end - span, end));
+                let inside: Vec<usize> = shown
+                    .iter()
+                    .copied()
+                    .filter(|&index| sessions[index].updated >= end - span)
+                    .collect();
+                assert_eq!(window.indexes, inside, "{code} {shown:?}");
+            }
+        }
+    }
+
     #[test]
     fn range_keeps_only_sessions_newer_than_the_cutoff() {
         let now = 1_000_000.0;
@@ -3634,5 +3707,38 @@ mod missing_workspaces {
         assert_eq!(missing_cwds(&both), HashSet::from([guessed.clone()]));
 
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::Jobs;
+
+    /// formal/window/Window.tla `OwnFlag`: every ordering of starting and
+    /// ending the jobs leaves exactly the unfinished ones shown as running.
+    #[test]
+    fn a_job_that_ends_never_ends_another() {
+        // 0 scan starts, 1 scan ends, 2 update starts, 3 update ends.
+        const STEPS: u32 = 6;
+        for code in 0..4_u32.pow(STEPS) {
+            let mut jobs = Jobs::default();
+            let (mut scanning, mut updating) = (false, false);
+            let mut rest = code;
+            for _ in 0..STEPS {
+                match rest % 4 {
+                    0 => (scanning, _) = (true, jobs.set_scanning(true)),
+                    1 => (scanning, _) = (false, jobs.set_scanning(false)),
+                    2 => (updating, _) = (true, jobs.set_updating(true)),
+                    _ => (updating, _) = (false, jobs.set_updating(false)),
+                }
+                rest /= 4;
+                assert_eq!(
+                    (jobs.scanning(), jobs.updating()),
+                    (scanning, updating),
+                    "{code}"
+                );
+                assert_eq!(jobs.any(), scanning || updating, "{code}");
+            }
+        }
     }
 }

@@ -45,6 +45,10 @@ jobs:
       - name: Model-check formal/
         run: formal/check.sh
 
+      - name: Test the DeepSeek Harness plugin
+        working-directory: plugins/dsh-session-pane
+        run: node --test client.test.mjs formal.test.mjs && node view.test.mjs && node simulate.mjs
+
       - name: Test updater
         working-directory: go
         run: go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./... && go test ./...
