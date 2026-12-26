@@ -4,6 +4,7 @@ Older versions: https://github.com/ngosangns/promptscope/releases
 
 ## Unreleased
 
+- **Fixed:** `sessions list` put sessions that have no time above the newest ones, so `--limit` could show only those.
 - **Fixed:** the window: opening a session stopped the spinner of a running scan or update check, so an install looked finished and could be started again.
 - **Fixed:** the window: in Replay, after many sessions the analysis of the selected one could show up empty.
 - **Fixed:** `promptscope update` never removed old copies of the updater, so one stayed behind for every release.
