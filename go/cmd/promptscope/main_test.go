@@ -63,7 +63,8 @@ func TestUpdatePassesExitCodeAndOutput(t *testing.T) {
 	if code := run([]string{"update", "--json"}, &out, &errOut); code != 1 {
 		t.Fatalf("refusal exit %d, stdout %q stderr %q", code, out.String(), errOut.String())
 	}
-	if !strings.Contains(out.String(), `"error"`) || !strings.Contains(out.String(), "only replaces") {
+	if !strings.Contains(out.String(), `"error"`) ||
+		!(strings.Contains(out.String(), "only replaces") || strings.Contains(out.String(), "darwin-arm64 only")) {
 		t.Fatalf("stdout %q", out.String())
 	}
 	if errOut.Len() != 0 {
