@@ -13,6 +13,7 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use jiff::{Timestamp, tz::TimeZone};
+use thousands::Separable as _;
 
 use crate::scan::Session;
 
@@ -66,18 +67,7 @@ pub(crate) fn tip(
 
 /// `13260610` as `13,260,610`.
 pub(crate) fn grouped(value: i64) -> String {
-    let digits = value.unsigned_abs().to_string();
-    let mut out = String::new();
-    for (position, digit) in digits.chars().enumerate() {
-        if position > 0 && (digits.len() - position).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    if value < 0 {
-        out.insert(0, '-');
-    }
-    out
+    value.separate_with_commas()
 }
 
 /// `1 session`, `76 sessions`.

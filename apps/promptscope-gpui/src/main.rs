@@ -25,10 +25,11 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyWindowHandle, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, PromptButton, PromptLevel, Render, ScrollHandle,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyWindowHandle, AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PromptButton,
+    PromptLevel, Render, ScrollHandle, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use std::rc::Rc;
 
@@ -846,10 +847,9 @@ impl PromptscopeWindow {
     fn copy_analysis(&mut self, cx: &mut Context<Self>) {
         if self.report.is_empty() || self.report.starts_with("Reading") {
             self.notice_warning("No analysis yet.", cx);
-        } else if ns_ui::copy_text(&self.report) {
-            self.notice_success("Analysis copied.", cx);
         } else {
-            self.notice_warning("Could not copy the analysis.", cx);
+            cx.write_to_clipboard(ClipboardItem::new_string(self.report.clone()));
+            self.notice_success("Analysis copied.", cx);
         }
     }
 
