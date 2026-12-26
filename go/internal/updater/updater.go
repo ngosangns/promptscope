@@ -213,6 +213,13 @@ func runWith(
 		return fail(out, errOut, flags.json, report, err.Error())
 	}
 	defer lock.release()
+	// Another run may have installed a newer release since this one asked.
+	if target, err := os.Readlink(env.layout.link); err == nil {
+		if installed, ok := versionFromName(target); ok && semver.Compare("v"+installed, "v"+release.version) > 0 {
+			return fail(out, errOut, flags.json, report,
+				fmt.Sprintf("%s %s is installed, newer than %s; nothing changed", app.name, installed, release.version))
+		}
+	}
 	inode, err := fileID(env.layout.link)
 	if err != nil {
 		return fail(out, errOut, flags.json, report,
@@ -255,11 +262,11 @@ func runWith(
 	}
 	sameVersion := previousVersion != nil && *previousVersion == release.version
 	if err := ensureLinkUnchanged(env.layout.link, inode); err != nil {
-		undoRotation(partial, finalPath, previousFile, sameVersion)
+		undoRotation(finalPath, previousFile, sameVersion)
 		return fail(out, errOut, flags.json, report, err.Error())
 	}
 	if _, err := publishLink(env.layout, finalPath); err != nil {
-		undoRotation(partial, finalPath, previousFile, sameVersion)
+		undoRotation(finalPath, previousFile, sameVersion)
 		return fail(out, errOut, flags.json, report, err.Error())
 	}
 

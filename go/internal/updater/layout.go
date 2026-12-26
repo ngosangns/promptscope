@@ -109,15 +109,17 @@ func ensureLinkUnchanged(link string, expected *fileIdentity) error {
 }
 
 // undoRotation puts a rotated install back. previous is the file rotateIntoPlace
-// moved aside; the new bytes return to partial so the partial guard can delete them.
-func undoRotation(partial, dest string, previous *string, sameVersion bool) {
+// kept aside.
+func undoRotation(dest string, previous *string, sameVersion bool) {
 	if previous != nil {
-		_ = os.Rename(dest, partial)
-		_ = os.Rename(*previous, dest)
+		_ = renameFile(*previous, dest)
 	} else if !sameVersion {
 		_ = os.Remove(dest)
 	}
 }
+
+// renameFile is os.Rename; tests look at the install after every call.
+var renameFile = os.Rename
 
 type partialFile struct{ path string }
 
@@ -125,8 +127,9 @@ func (p *partialFile) remove() {
 	_ = os.Remove(p.path)
 }
 
-// rotateIntoPlace moves source onto dest by renaming. An existing dest is
-// renamed aside first so a process that mapped it keeps that inode.
+// rotateIntoPlace renames source over dest. An existing dest keeps a second name
+// first, so a process that mapped it keeps that inode and dest, which the link
+// may point at, exists at every instant.
 func rotateIntoPlace(source, dest string) (*string, error) {
 	parent := filepath.Dir(dest)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
@@ -134,21 +137,16 @@ func rotateIntoPlace(source, dest string) (*string, error) {
 	}
 	var previous *string
 	if _, err := os.Lstat(dest); err == nil {
-		backup := filepath.Join(filepath.Dir(dest), filepath.Base(dest)+".previous")
-		if _, err := os.Lstat(backup); err == nil {
-			if err := os.Remove(backup); err != nil {
-				return nil, fmt.Errorf("cannot replace %s: %v", backup, err)
-			}
+		backup := dest + ".previous"
+		if err := os.Remove(backup); err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("cannot replace %s: %v", backup, err)
 		}
-		if err := os.Rename(dest, backup); err != nil {
-			return nil, fmt.Errorf("cannot move %s aside: %v", dest, err)
+		if err := os.Link(dest, backup); err != nil {
+			return nil, fmt.Errorf("cannot keep %s: %v", dest, err)
 		}
 		previous = &backup
 	}
-	if err := os.Rename(source, dest); err != nil {
-		if previous != nil {
-			_ = os.Rename(*previous, dest)
-		}
+	if err := renameFile(source, dest); err != nil {
 		return nil, fmt.Errorf("cannot install %s: %v", dest, err)
 	}
 	return previous, nil
@@ -189,7 +187,7 @@ func publishLink(l layout, versioned string) (linkBackup, error) {
 		backup = linkBackup{kind: linkBackupSymlink, target: target}
 	case info.Mode().IsRegular():
 		aside := uniqueAside(l.dir)
-		if err := os.Rename(l.link, aside); err != nil {
+		if err := renameFile(l.link, aside); err != nil {
 			return linkBackup{}, fmt.Errorf("cannot move %s aside: %v", l.link, err)
 		}
 		backup = linkBackup{kind: linkBackupRenamedFile, aside: aside}
@@ -220,7 +218,7 @@ func restoreLink(link string, backup linkBackup) error {
 				return fmt.Errorf("cannot remove %s: %v", link, err)
 			}
 		}
-		if err := os.Rename(backup.aside, link); err != nil {
+		if err := renameFile(backup.aside, link); err != nil {
 			return fmt.Errorf("cannot restore %s: %v", link, err)
 		}
 		return nil
@@ -236,7 +234,7 @@ func placeSymlink(link, target string) error {
 	if err := os.Symlink(target, tmp); err != nil {
 		return fmt.Errorf("cannot symlink %s: %v", link, err)
 	}
-	if err := os.Rename(tmp, link); err != nil {
+	if err := renameFile(tmp, link); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("cannot replace %s: %v", link, err)
 	}

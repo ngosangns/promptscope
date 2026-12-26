@@ -264,9 +264,15 @@ pub fn watch_command(args: &[String], environment: &PromptscopeEnvironment) -> A
         },
         None => StdDuration::from_secs(2),
     };
+    // A span such as `30m` follows the clock; an instant stays put.
+    let sliding = !parsed
+        .values
+        .get("since")
+        .is_some_and(|text| dates_parse(text).is_some());
     Action::Watch(Box::new(WatchOptions {
         roots: environment.roots.clone(),
         since,
+        sliding,
         interval,
         once: parsed.bools.contains("once"),
         json: parsed.json,

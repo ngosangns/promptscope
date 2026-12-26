@@ -30,17 +30,19 @@ pub fn for_each_line<F: FnMut(&str) -> bool>(
     let mut truncated = false;
     let mut stopped = false;
     let mut buffer: Vec<u8> = Vec::new();
-    while consumed < max_bytes && !stopped {
-        let want = 64 * 1024.min(max_bytes - consumed);
+    while !stopped {
+        if consumed == max_bytes {
+            // A file exactly at the cap is whole.
+            truncated = matches!(file.read(&mut [0u8]), Ok(1));
+            break;
+        }
+        let want = (64 * 1024).min(max_bytes - consumed);
         let mut chunk = vec![0u8; want];
         let read = match file.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(read) => read,
         };
         consumed += read;
-        if consumed >= max_bytes {
-            truncated = true;
-        }
         buffer.extend_from_slice(&chunk[..read]);
         let mut start = 0usize;
         while let Some(offset) = buffer[start..].iter().position(|byte| *byte == b'\n') {
@@ -54,9 +56,6 @@ pub fn for_each_line<F: FnMut(&str) -> bool>(
         }
         if start > 0 {
             buffer.drain(..start);
-        }
-        if truncated {
-            break;
         }
     }
     if !truncated && !stopped && !buffer.is_empty() {
@@ -808,5 +807,49 @@ impl TrailLabel {
             .take_while(|ch| *ch == '-' || ch.is_ascii_digit())
             .collect();
         !code.is_empty() && code != "0"
+    }
+}
+
+/// A log may be read while its agent is still appending, at any byte.
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
+
+        /// Against splitting the whole content: every line up to the cap, the
+        /// unfinished tail only when the file ends inside the cap, and the file
+        /// left as it was.
+        #[test]
+        fn lines_match_a_plain_split(
+            data in prop::collection::vec(prop_oneof![3 => Just(b'\n'), 7 => any::<u8>()], 0..200),
+            cap in 0i64..220,
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("log.jsonl");
+            std::fs::write(&path, &data).unwrap();
+
+            let mut got = Vec::new();
+            let truncated = for_each_line(&path, cap, |line| {
+                got.push(line.to_string());
+                true
+            });
+
+            let cut = data.len() > cap as usize;
+            let read = &data[..data.len().min(cap as usize)];
+            let mut want: Vec<String> = read
+                .split(|byte| *byte == b'\n')
+                .map(|line| String::from_utf8_lossy(line).into_owned())
+                .collect();
+            // After the last newline: nothing, a line cut by the cap, or a tail.
+            if cut || want.last().is_some_and(String::is_empty) {
+                want.pop();
+            }
+            prop_assert_eq!(got, want);
+            prop_assert_eq!(truncated, cut);
+            prop_assert_eq!(std::fs::read(&path).unwrap(), data);
+        }
     }
 }

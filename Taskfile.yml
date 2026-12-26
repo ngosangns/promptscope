@@ -46,6 +46,13 @@ tasks:
       - task: rust:test
       - task: cli:test
 
+  formal:
+    desc: Model-check formal/ with TLC, then run the property tests
+    cmds:
+      - formal/check.sh
+      - cd rust && cargo test -p promptscope-core --lib -- follow_tests line_tests
+      - cd go && go test ./...
+
   rust:test:
     desc: Format check, clippy, and tests for the Rust core and CLI
     dir: rust

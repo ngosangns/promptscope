@@ -25,6 +25,8 @@ pub struct WatchOptions {
     pub roots: LibraryRoots,
     /// Include sessions whose last recorded activity is at or after this instant.
     pub since: DateTime<Utc>,
+    /// `since` was given as a span, so the window moves with the clock.
+    pub sliding: bool,
     pub interval: Duration,
     pub once: bool,
     pub json: bool,
@@ -181,13 +183,9 @@ impl Runner {
             .map(|entry| entry.reference.clone())
             .collect();
         for reference in ready {
-            let report = SessionAnalyzer::report(&reference);
-            if let Some(entry) = runner.index.get_mut(&reference.id) {
-                entry.live = Some(LiveSession::from_report(&report, now_ms));
-            }
+            runner.analyze(&reference, now_ms);
             runner.dirty.remove(&reference.id);
         }
-        runner.stamps = runner.current_stamps();
         runner
     }
 
@@ -264,13 +262,10 @@ impl Runner {
         let mut unknown_budget = UNKNOWN_CLOCK_BUDGET;
         for reference in scan.sessions {
             let previous = old.get(&reference.id);
-            let keep = previous.and_then(|entry| {
-                if entry.reference.fingerprint == reference.fingerprint {
-                    entry.live.clone()
-                } else {
-                    None
-                }
-            });
+            let changed =
+                previous.is_some_and(|entry| entry.reference.fingerprint != reference.fingerprint);
+            // A stale row stays until the new read replaces it.
+            let keep = previous.and_then(|entry| entry.live.clone());
             let mut candidate = self.candidate(&reference);
             if reference.updated_at.is_none() {
                 if unknown_budget == 0 {
@@ -279,8 +274,8 @@ impl Runner {
                     unknown_budget -= 1;
                 }
             }
-            if keep.is_none() && candidate {
-                self.dirty.insert(reference.id.clone(), now);
+            if (keep.is_none() && candidate) || (keep.is_some() && changed) {
+                self.mark(reference.id.clone(), now);
             }
             let id = reference.id.clone();
             index.insert(
@@ -294,7 +289,10 @@ impl Runner {
         self.index = index;
         self.dirty.retain(|id, _| self.index.contains_key(id));
         self.rebuild_locators();
-        self.stamps = self.current_stamps();
+        // Baselines stay as they were taken at the last read; a new one here would
+        // hide a write that nothing has read yet.
+        let index = &self.index;
+        self.stamps.retain(|id, _| index.contains_key(id));
         self.last_scan = now;
         self.rescan_at = None;
     }
@@ -334,11 +332,30 @@ impl Runner {
         }
     }
 
+    /// The debounce runs from the first unread change, so a session that is
+    /// written without pause is still read.
+    fn mark(&mut self, id: String, now: Instant) {
+        self.dirty.entry(id).or_insert(now);
+    }
+
+    /// The only read of a session log.
+    fn analyze(&mut self, reference: &SessionRef, now_ms: i64) {
+        // Stamped before the read: a write during it shows up in the next sweep.
+        let stamp = stamp_of(reference);
+        let report = SessionAnalyzer::report(reference);
+        #[cfg(test)]
+        follow_tests::after_read();
+        self.stamps.insert(reference.id.clone(), stamp);
+        if let Some(entry) = self.index.get_mut(&reference.id) {
+            entry.live = Some(LiveSession::from_report(&report, now_ms));
+        }
+    }
+
     fn drain_events(&mut self, now: Instant) {
         while let Ok(path) = self.events.try_recv() {
             if let Some(ids) = self.file_ids.get(&path) {
                 for id in ids {
-                    self.dirty.insert(id.clone(), now);
+                    self.dirty.entry(id.clone()).or_insert(now);
                 }
                 continue;
             }
@@ -350,7 +367,7 @@ impl Runner {
                     .get(&(parent.to_path_buf(), stem.to_string_lossy().into_owned()))
                 {
                     for id in ids {
-                        self.dirty.insert(id.clone(), now);
+                        self.dirty.entry(id.clone()).or_insert(now);
                     }
                     continue;
                 }
@@ -359,7 +376,7 @@ impl Runner {
             while let Some(dir) = current {
                 if let Some(ids) = self.dir_ids.get(dir) {
                     for id in ids {
-                        self.dirty.insert(id.clone(), now);
+                        self.dirty.entry(id.clone()).or_insert(now);
                     }
                     break;
                 }
@@ -392,11 +409,7 @@ impl Runner {
                 continue;
             };
             let reference = entry.reference.clone();
-            let report = SessionAnalyzer::report(&reference);
-            let live = LiveSession::from_report(&report, now_ms);
-            if let Some(entry) = self.index.get_mut(&id) {
-                entry.live = Some(live);
-            }
+            self.analyze(&reference, now_ms);
         }
     }
 
@@ -422,11 +435,16 @@ impl Runner {
     }
 
     fn snapshot(&self, now_ms: i64, initial: bool) -> LiveSnapshot {
+        let since_ms = if self.options.sliding {
+            self.since_ms + (now_ms - self.base.timestamp_millis())
+        } else {
+            self.since_ms
+        };
         let sessions: Vec<LiveSession> = self
             .index
             .values()
             .filter_map(|entry| entry.live.clone())
-            .filter(|live| live.last_activity_at.is_some_and(|at| at >= self.since_ms))
+            .filter(|live| live.last_activity_at.is_some_and(|at| at >= since_ms))
             .collect();
         let mut notes: Vec<String> = self.scan_notes.iter().cloned().collect();
         notes.extend(self.runtime_notes.iter().cloned());
@@ -650,6 +668,7 @@ mod tests {
         let options = WatchOptions {
             roots: roots(),
             since: Utc::now() - chrono::Duration::minutes(30),
+            sliding: true,
             interval: Duration::from_secs(2),
             once: true,
             json: true,
@@ -661,5 +680,274 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
         assert_eq!(value["type"], "snapshot");
         assert_eq!(value["sessions"].as_array().unwrap().len(), 0);
+    }
+}
+
+/// The rules of `formal/watch/Watch.tla`, checked on the real `Runner`: random
+/// writes (with and without a filesystem event), clock steps, sweeps and
+/// rescans against a session of invented content.
+#[cfg(test)]
+mod follow_tests {
+    use super::*;
+    use crate::live::LiveEntry;
+    use proptest::prelude::*;
+    use std::fs::OpenOptions;
+
+    const BASE_MS: i64 = 1_792_000_000_000;
+
+    thread_local! {
+        static AFTER_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = Default::default();
+    }
+
+    /// Runs once, between a log being read and the result being stored.
+    pub(super) fn after_read() {
+        if let Some(run) = AFTER_READ.with(|hook| hook.borrow_mut().take()) {
+            run();
+        }
+    }
+
+    struct Lab {
+        _dir: tempfile::TempDir,
+        roots: LibraryRoots,
+        session: PathBuf,
+        writes: u64,
+    }
+
+    impl Lab {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let at = |name: &str| dir.path().join(name);
+            let roots = LibraryRoots {
+                grok: at("grok"),
+                kiro: at("kiro"),
+                omp: at("omp"),
+                pi: at("pi"),
+                devin: at("devin"),
+                dsh: at("dsh"),
+                claude: at("claude"),
+                codex: at("codex"),
+                cursor: at("cursor"),
+                qoder: at("qoder"),
+                qoder_ide: at("qoder-ide"),
+            };
+            let session = roots.grok.join("sessions/work/s1");
+            std::fs::create_dir_all(&session).unwrap();
+            std::fs::write(
+                session.join("summary.json"),
+                r#"{"info":{"id":"s1","cwd":"/work"},"updated_at":"2026-10-14T09:00:00Z"}"#,
+            )
+            .unwrap();
+            let mut lab = Lab {
+                _dir: dir,
+                roots,
+                session,
+                writes: 0,
+            };
+            lab.write(true);
+            lab.write(false);
+            lab
+        }
+
+        /// One appended row. `chat` rows change the scan fingerprint;
+        /// `updates.jsonl` rows do not.
+        fn write(&mut self, chat: bool) -> PathBuf {
+            self.writes += 1;
+            let n = self.writes;
+            let (name, row) = if chat {
+                (
+                    "chat_history.jsonl",
+                    format!(r#"{{"type":"user","content":"<user_query>step {n}</user_query>"}}"#),
+                )
+            } else {
+                let ms = BASE_MS + n as i64;
+                (
+                    "updates.jsonl",
+                    format!(
+                        r#"{{"method":"session/update","params":{{"update":{{"sessionUpdate":"tool_call","toolCallId":"c{n}","title":"tool{n}","rawInput":{{}}}},"_meta":{{"agentTimestampMs":{ms}}}}}}}"#
+                    ),
+                )
+            };
+            let path = self.session.join(name);
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .unwrap();
+            writeln!(file, "{row}").unwrap();
+            // A distinct mtime per write, later than the folder's own as a real
+            // append is.
+            file.set_modified(SystemTime::now() + Duration::from_secs(n))
+                .unwrap();
+            path
+        }
+
+        fn runner(&self) -> (Runner, mpsc::Sender<PathBuf>) {
+            let now = DateTime::from_timestamp_millis(BASE_MS).unwrap();
+            let mut runner = Runner::new(&WatchOptions {
+                roots: self.roots.clone(),
+                since: now - chrono::Duration::days(30),
+                sliding: true,
+                interval: Duration::from_secs(2),
+                once: true,
+                json: true,
+                now,
+            });
+            let (sender, receiver) = mpsc::channel();
+            runner.events = receiver;
+            (runner, sender)
+        }
+    }
+
+    type Seen = (i64, i64, Option<LiveEntry>);
+
+    fn seen(live: &LiveSession) -> Seen {
+        (live.transcript_bytes, live.turn, live.last_entry.clone())
+    }
+
+    fn on_disk(lab: &Lab) -> Seen {
+        let reference = LibraryScanner::scan(&lab.roots).sessions.remove(0);
+        seen(&LiveSession::from_report(
+            &SessionAnalyzer::report(&reference),
+            BASE_MS,
+        ))
+    }
+
+    fn row(runner: &Runner) -> Option<Seen> {
+        runner.snapshot(BASE_MS, false).sessions.first().map(seen)
+    }
+
+    fn step(runner: &mut Runner, now: Instant) {
+        runner.drain_events(now);
+        runner.flush_dirty(now, BASE_MS);
+    }
+
+    fn settle(runner: &mut Runner, mut now: Instant) {
+        for _ in 0..4 {
+            now += FULL_RESCAN;
+            step(runner, now);
+            runner.rescan(now);
+            now += SWEEP;
+            step(runner, now);
+            runner.sweep(now);
+            now += DEBOUNCE;
+            step(runner, now);
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    enum Op {
+        Write { chat: bool, event: bool },
+        Pass(u64),
+        Sweep,
+        Rescan,
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            4 => (any::<bool>(), any::<bool>()).prop_map(|(chat, event)| Op::Write { chat, event }),
+            4 => (50u64..700).prop_map(Op::Pass),
+            1 => Just(Op::Sweep),
+            2 => Just(Op::Rescan),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
+
+        #[test]
+        fn a_row_stays_and_ends_on_what_the_log_says(ops in prop::collection::vec(op(), 1..24)) {
+            let mut lab = Lab::new();
+            let (mut runner, events) = lab.runner();
+            let mut now = runner.started;
+            prop_assert!(row(&runner).is_some());
+            for op in ops {
+                match op {
+                    Op::Write { chat, event } => {
+                        let path = lab.write(chat);
+                        if event {
+                            events.send(path).unwrap();
+                        }
+                    }
+                    Op::Pass(ms) => {
+                        now += Duration::from_millis(ms);
+                        step(&mut runner, now);
+                    }
+                    Op::Sweep => runner.sweep(now),
+                    Op::Rescan => runner.rescan(now),
+                }
+                prop_assert!(row(&runner).is_some(), "the row vanished");
+            }
+            settle(&mut runner, now);
+            prop_assert_eq!(row(&runner), Some(on_disk(&lab)));
+        }
+    }
+
+    #[test]
+    fn a_session_written_without_pause_is_still_analyzed() {
+        let mut lab = Lab::new();
+        let (mut runner, events) = lab.runner();
+        let before = row(&runner);
+        let mut now = runner.started;
+        for _ in 0..20 {
+            events.send(lab.write(false)).unwrap();
+            now += Duration::from_millis(100);
+            step(&mut runner, now);
+        }
+        assert_ne!(row(&runner), before, "two seconds of writes, never read");
+    }
+
+    #[test]
+    fn a_write_during_a_read_is_picked_up_by_the_sweep() {
+        let mut lab = Lab::new();
+        let (mut runner, events) = lab.runner();
+        let mut now = runner.started;
+        events.send(lab.write(false)).unwrap();
+        step(&mut runner, now);
+        // The next write lands while that one is being read, and its event is lost.
+        let mut other = Lab {
+            _dir: tempfile::tempdir().unwrap(),
+            roots: lab.roots.clone(),
+            session: lab.session.clone(),
+            writes: lab.writes,
+        };
+        AFTER_READ.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                other.write(false);
+            }))
+        });
+        now += DEBOUNCE;
+        step(&mut runner, now);
+        settle(&mut runner, now);
+        assert_eq!(row(&runner), Some(on_disk(&lab)));
+    }
+
+    #[test]
+    fn a_row_leaves_when_its_span_has_passed() {
+        let mut lab = Lab::new();
+        lab.write(false);
+        let (mut runner, _events) = lab.runner();
+        let listed =
+            |runner: &Runner, after: i64| runner.snapshot(BASE_MS + after, false).sessions.len();
+        // Thirty days of window, and a last event at the watch clock.
+        let span = 30 * 24 * 60 * 60 * 1000;
+        assert_eq!(listed(&runner, span - 1000), 1);
+        assert_eq!(listed(&runner, span + 60_000), 0);
+        runner.options.sliding = false;
+        assert_eq!(
+            listed(&runner, span + 60_000),
+            1,
+            "an instant does not move"
+        );
+    }
+
+    #[test]
+    fn a_rescan_does_not_swallow_an_unseen_write() {
+        let mut lab = Lab::new();
+        let (mut runner, _events) = lab.runner();
+        let now = runner.started;
+        lab.write(false);
+        runner.rescan(now);
+        settle(&mut runner, now);
+        assert_eq!(row(&runner), Some(on_disk(&lab)));
     }
 }

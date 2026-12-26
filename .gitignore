@@ -6,3 +6,4 @@ xcuserdata/
 DerivedData/
 rust/target/
 target-forge/
+formal/.tools/

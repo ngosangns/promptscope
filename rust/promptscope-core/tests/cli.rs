@@ -1225,6 +1225,11 @@ fn watch_flags_and_usage() {
         options.since,
         environment.now - chrono::Duration::minutes(30)
     );
+    assert!(options.sliding, "the default window follows the clock");
+    for (since, sliding) in [("2h", true), ("2026-10-21T00:00:00Z", false)] {
+        let options = watch_options(&environment, &["watch", "--since", since]);
+        assert_eq!(options.sliding, sliding, "{since}");
+    }
 
     let once = watch_options(
         &environment,
