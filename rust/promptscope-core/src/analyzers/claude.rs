@@ -44,6 +44,8 @@ fn analyze(reference: &SessionRef, text: &str, truncated: bool) -> SessionReport
     let mut in_turn = false;
     let mut open_preview = String::new();
     let mut prompt_tokens: Option<i64> = None;
+    // A subagent's rows can sit in the main transcript; its prompt is another one.
+    let mut main_tokens: Option<i64> = None;
     let mut model: Option<String> = None;
     let mut subagent = false;
     let mut saw_summary = false;
@@ -54,13 +56,11 @@ fn analyze(reference: &SessionRef, text: &str, truncated: bool) -> SessionReport
         };
         let kind = object.get("type").and_then(Value::as_str).unwrap_or("");
         let at = clock_millis(object.get("timestamp"));
-        if object
+        let sidechain = object
             .get("isSidechain")
             .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            subagent = true;
-        }
+            .unwrap_or(false);
+        subagent |= sidechain;
         match kind {
             "user" => {
                 let Some(message) = object.get("message").and_then(Value::as_object) else {
@@ -191,6 +191,9 @@ fn analyze(reference: &SessionRef, text: &str, truncated: bool) -> SessionReport
                     .or_else(|| object.get("usage").and_then(Value::as_object));
                 if let Some(until) = usage_input(usage) {
                     prompt_tokens = Some(until);
+                    if !sidechain {
+                        main_tokens = prompt_tokens;
+                    }
                 }
                 let parts = message
                     .get("content")
@@ -334,7 +337,7 @@ fn analyze(reference: &SessionRef, text: &str, truncated: bool) -> SessionReport
         "The skill table lists the SKILL.md files the agent read. MCP servers come from mcp__server__tool calls.".to_string(),
     ];
     if subagent {
-        notes.push("This transcript is a sidechain (subagent).".to_string());
+        notes.push("This transcript holds sidechain (subagent) rows.".to_string());
     }
     if saw_summary {
         notes.push("After a compaction the summary lives in a user message marked isCompactSummary; it is counted under Other.".to_string());
@@ -361,7 +364,7 @@ fn analyze(reference: &SessionRef, text: &str, truncated: bool) -> SessionReport
         steering: Vec::new(),
         context_percent: None,
         context_window: None,
-        prompt_tokens,
+        prompt_tokens: main_tokens.or(prompt_tokens),
         notes,
         truncated,
     }

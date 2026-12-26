@@ -2,7 +2,7 @@ use crate::json::{compact_len, content_text, count};
 use crate::models::*;
 use crate::order::StableOrder;
 use crate::text::*;
-use crate::zstd::ZstdCommand;
+use crate::zstd::{LogText, ZstdCommand};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -17,17 +17,17 @@ const CAP: i64 = 96 * 1024 * 1024;
 impl CodexAnalyzer {
     pub fn report(reference: &SessionRef) -> SessionReport {
         let path = Path::new(&reference.locator);
-        let Some(text) = CodexLog::text(path) else {
+        let Some(log) = CodexLog::text(path) else {
             return SessionReport::empty(
                 reference.clone(),
                 "Could not read or decompress the Codex rollout.",
             );
         };
-        analyze(reference, &text)
+        analyze(reference, &log)
     }
 }
 
-fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
+fn analyze(reference: &SessionRef, log: &LogText) -> SessionReport {
     let mut standing: HashMap<SliceKind, i64> = HashMap::new();
     let mut transcript: HashMap<SliceKind, i64> = HashMap::new();
     let mut tools: HashMap<String, ToolMeasure> = HashMap::new();
@@ -47,12 +47,14 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
     let mut context_window: Option<i64> = None;
     let mut model: Option<String> = None;
     let mut subagent = false;
+    let mut saw_meta = false;
     let mut saw_instructions = false;
+    let mut agents_bytes = 0i64;
     let mut rules_bytes = 0i64;
     let mut developer_bytes = 0i64;
     let mut tool_defs = 0i64;
 
-    for line in text.split('\n') {
+    for line in log.text.split('\n') {
         let Some(Value::Object(object)) = JsonFile::line_object(line) else {
             continue;
         };
@@ -62,6 +64,12 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
         match kind {
             "session_meta" => {
                 let Some(payload) = payload else { continue };
+                // A fork copies its parent's rows, `session_meta` included. The
+                // first one is this session's.
+                if saw_meta {
+                    continue;
+                }
+                saw_meta = true;
                 if payload
                     .get("source")
                     .and_then(Value::as_object)
@@ -72,7 +80,12 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
                     subagent = true;
                 }
                 for key in ["instructions", "base_instructions"] {
-                    if let Some(text) = payload.get(key).and_then(Value::as_str) {
+                    // Older rollouts hold the text itself, newer ones `{"text": …}`.
+                    let recorded = payload.get(key);
+                    if let Some(text) = recorded
+                        .and_then(Value::as_str)
+                        .or_else(|| recorded?.get("text")?.as_str())
+                    {
                         if !text.is_empty() {
                             *standing.entry(SliceKind::System).or_insert(0) += text.len() as i64;
                             saw_instructions = true;
@@ -134,6 +147,13 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
                         let bytes = body.len() as i64;
                         match role {
                             "user" => {
+                                // AGENTS.md is logged as a user message. The last copy is
+                                // the one in the prompt.
+                                let agents = agents_md(&body).map_or(0, |text| text.len() as i64);
+                                if agents > 0 {
+                                    agents_bytes = agents;
+                                }
+                                let bytes = bytes - agents;
                                 *transcript.entry(SliceKind::User).or_insert(0) += bytes;
                                 let Some(cleaned) = clean_query(&body) else {
                                     continue;
@@ -359,7 +379,13 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
     if !saw_instructions {
         standing.remove(&SliceKind::System);
     }
-    let rules_bytes = rules_bytes.max(developer_bytes);
+    // Rollouts with AGENTS.md as a message keep other instructions in the
+    // developer message; older ones may repeat the same text there.
+    let rules_bytes = if agents_bytes > 0 {
+        rules_bytes.max(agents_bytes) + developer_bytes
+    } else {
+        rules_bytes.max(developer_bytes)
+    };
     if rules_bytes > 0 {
         standing.insert(SliceKind::Rules, rules_bytes);
     }
@@ -379,6 +405,7 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
     if subagent {
         notes.push("This session was started as a subagent.".to_string());
     }
+    notes.extend(log.notes(CAP));
     let mut report_reference = reference.clone();
     if report_reference.model.is_none() {
         report_reference.model = model;
@@ -400,7 +427,7 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
         context_window,
         prompt_tokens,
         notes,
-        truncated: false,
+        truncated: log.truncated || log.partial,
     }
 }
 
@@ -639,26 +666,32 @@ fn mcp_servers_from_tools(tools: &HashMap<String, ToolMeasure>) -> Vec<McpMeasur
 pub struct CodexLog;
 
 impl CodexLog {
-    pub fn text(path: &Path) -> Option<String> {
+    pub fn text(path: &Path) -> Option<LogText> {
         if path.extension().and_then(|ext| ext.to_str()) == Some("zst") {
-            return ZstdCommand::inflate(path, false);
+            return ZstdCommand::inflate(path, CAP);
         }
-        let (text, _) = read_text(path, CAP);
-        if text.is_empty() && !path.exists() {
-            return None;
-        }
-        Some(text)
+        plain_log(path, CAP)
     }
 
     pub fn prefix(path: &Path) -> Option<String> {
         if path.extension().and_then(|ext| ext.to_str()) == Some("zst") {
-            return ZstdCommand::inflate(path, true);
+            return ZstdCommand::inflate(path, HEAD).map(|log| log.text);
         }
-        Some(tail_from_start(path, 256 * 1024))
+        Some(read_text(path, HEAD).0)
     }
 }
 
-fn tail_from_start(path: &Path, max_bytes: i64) -> String {
-    let (text, _) = read_text(path, max_bytes);
-    text
+/// The session row and the first turn land in the first 256 KB.
+const HEAD: i64 = 256 * 1024;
+
+pub(crate) fn plain_log(path: &Path, cap: i64) -> Option<LogText> {
+    let (text, truncated) = read_text(path, cap);
+    if text.is_empty() && !path.exists() {
+        return None;
+    }
+    Some(LogText {
+        text,
+        truncated,
+        partial: false,
+    })
 }

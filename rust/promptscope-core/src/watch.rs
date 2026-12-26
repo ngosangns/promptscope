@@ -74,6 +74,9 @@ struct Runner {
     options: WatchOptions,
     since_ms: i64,
     started: Instant,
+    /// The wall clock at the start. `Instant` stands still while a Mac sleeps, so
+    /// ages cannot come from it.
+    started_wall: DateTime<Utc>,
     base: DateTime<Utc>,
     index: HashMap<String, IndexEntry>,
     dir_ids: HashMap<PathBuf, Vec<String>>,
@@ -103,7 +106,11 @@ impl Runner {
         let mut initial = true;
         loop {
             let now = Instant::now();
-            let now_ms = runner.clock_ms(now);
+            let now_ms = if options.once {
+                options.now.timestamp_millis()
+            } else {
+                runner.clock_ms(Utc::now())
+            };
             if !options.once && stop.load(Ordering::SeqCst) {
                 break;
             }
@@ -141,6 +148,7 @@ impl Runner {
             options: options.clone(),
             since_ms,
             started,
+            started_wall: Utc::now(),
             base: options.now,
             index: HashMap::new(),
             dir_ids: HashMap::new(),
@@ -189,10 +197,8 @@ impl Runner {
         runner
     }
 
-    fn clock_ms(&self, now: Instant) -> i64 {
-        self.base
-            .timestamp_millis()
-            .saturating_add(now.duration_since(self.started).as_millis() as i64)
+    fn clock_ms(&self, wall: DateTime<Utc>) -> i64 {
+        self.base.timestamp_millis() + (wall - self.started_wall).num_milliseconds()
     }
 
     fn candidate(&self, reference: &SessionRef) -> bool {
@@ -200,8 +206,15 @@ impl Runner {
             return false;
         }
         match reference.updated_at {
-            Some(updated) => updated.timestamp_millis() >= self.since_ms,
-            None => true,
+            Some(updated) if updated.timestamp_millis() < self.since_ms => {
+                // Some providers stamp a session only now and then. A log written
+                // lately is worth a look; the clocks in it decide whether it is shown.
+                !reference.locator.contains('#')
+                    && stamp_of(reference).is_some_and(|written| {
+                        DateTime::<Utc>::from(written).timestamp_millis() >= self.since_ms
+                    })
+            }
+            _ => true,
         }
     }
 
@@ -278,6 +291,10 @@ impl Runner {
                 self.mark(reference.id.clone(), now);
             }
             let id = reference.id.clone();
+            // Two logs can claim one id; a hidden one must not cover the other.
+            if reference.is_noise() && index.contains_key(&id) {
+                continue;
+            }
             index.insert(
                 id,
                 IndexEntry {
@@ -396,14 +413,15 @@ impl Runner {
     }
 
     fn flush_dirty(&mut self, now: Instant, now_ms: i64) {
-        let ready: Vec<String> = self
+        let mut ready: Vec<(Instant, String)> = self
             .dirty
             .iter()
             .filter(|(_, at)| now.duration_since(**at) >= DEBOUNCE)
-            .map(|(id, _)| id.clone())
-            .take(MAX_ANALYSES_PER_TICK)
+            .map(|(id, at)| (*at, id.clone()))
             .collect();
-        for id in ready {
+        // Longest waiting first, so busy sessions cannot keep another one unread.
+        ready.sort();
+        for (_, id) in ready.into_iter().take(MAX_ANALYSES_PER_TICK) {
             self.dirty.remove(&id);
             let Some(entry) = self.index.get(&id) else {
                 continue;
@@ -443,7 +461,8 @@ impl Runner {
         let sessions: Vec<LiveSession> = self
             .index
             .values()
-            .filter_map(|entry| entry.live.clone())
+            .filter_map(|entry| entry.live.as_ref())
+            .map(|live| live.at(now_ms))
             .filter(|live| live.last_activity_at.is_some_and(|at| at >= since_ms))
             .collect();
         let mut notes: Vec<String> = self.scan_notes.iter().cloned().collect();
@@ -949,5 +968,67 @@ mod follow_tests {
         runner.rescan(now);
         settle(&mut runner, now);
         assert_eq!(row(&runner), Some(on_disk(&lab)));
+    }
+
+    /// The stream is re-read only when a log changes, but time passes anyway.
+    #[test]
+    fn a_row_ages_while_nothing_is_written() {
+        let lab = Lab::new();
+        let (runner, _events) = lab.runner();
+        let state = |minutes: i64| {
+            let row = runner
+                .snapshot(BASE_MS + minutes * 60_000, false)
+                .sessions
+                .remove(0);
+            (row.state.raw(), row.idle_ms.unwrap() / 60_000)
+        };
+        assert_eq!(state(0).0, "working");
+        assert_eq!(state(6), ("stalled", 6));
+        assert_eq!(state(20), ("stalled", 20));
+    }
+
+    /// The tray keeps `watch` running for days, over nights with the lid shut.
+    #[test]
+    fn the_clock_goes_on_while_the_mac_sleeps() {
+        let lab = Lab::new();
+        let (runner, _events) = lab.runner();
+        let night = chrono::Duration::hours(8);
+        assert_eq!(
+            runner.clock_ms(runner.started_wall + night),
+            BASE_MS + night.num_milliseconds()
+        );
+    }
+
+    /// Grok stamps `summary.json` now and then; the log beside it is newer.
+    #[test]
+    fn a_session_with_an_old_stamp_and_a_fresh_log_is_listed_at_once() {
+        let lab = Lab::new();
+        let now = DateTime::from_timestamp_millis(BASE_MS).unwrap();
+        let runner = Runner::new(&WatchOptions {
+            roots: lab.roots.clone(),
+            since: now - chrono::Duration::minutes(30),
+            sliding: true,
+            interval: Duration::from_secs(2),
+            once: true,
+            json: true,
+            now,
+        });
+        assert!(row(&runner).is_some());
+    }
+
+    #[test]
+    fn the_session_waiting_longest_is_read_first() {
+        let lab = Lab::new();
+        let (mut runner, _events) = lab.runner();
+        let start = runner.started;
+        for n in 0..40u64 {
+            runner
+                .dirty
+                .insert(format!("s{n}"), start + Duration::from_millis(n));
+        }
+        runner.flush_dirty(start + Duration::from_secs(1), BASE_MS);
+        let mut left: Vec<Duration> = runner.dirty.values().map(|at| *at - start).collect();
+        left.sort();
+        assert_eq!(left[0], Duration::from_millis(MAX_ANALYSES_PER_TICK as u64));
     }
 }

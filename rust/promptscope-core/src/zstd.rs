@@ -2,14 +2,44 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// The text of a log, and whether all of it is there.
+pub struct LogText {
+    pub text: String,
+    /// The log goes on past the cap.
+    pub truncated: bool,
+    /// The compressed data stops in the middle.
+    pub partial: bool,
+}
+
+impl LogText {
+    pub fn notes(&self, cap: i64) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.truncated {
+            notes.push(format!(
+                "The log is longer than {} MB and was not read in full.",
+                cap / 1024 / 1024
+            ));
+        }
+        if self.partial {
+            notes.push(
+                "The compressed log ends in the middle: it is still being written, or damaged. Only the finished part is counted."
+                    .to_string(),
+            );
+        }
+        notes
+    }
+}
+
 /// Shells out to `zstd -dc`. The logs are annotated with `.zstd` (DSH) or
 /// `.zst` (Codex), and both are single-frame streams.
 pub struct ZstdCommand;
 
 impl ZstdCommand {
-    pub fn inflate(path: &Path, first_line_only: bool) -> Option<String> {
-        let binary = Self::locate()?;
-        let mut child = Command::new(binary)
+    /// At most `cap` bytes of text, ending on a whole line when it is cut. None
+    /// when nothing can be read.
+    pub fn inflate(path: &Path, cap: i64) -> Option<LogText> {
+        let cap = cap.max(0) as u64;
+        let mut child = Command::new(Self::locate()?)
             .arg("-dc")
             .arg("--")
             .arg(path)
@@ -18,43 +48,28 @@ impl ZstdCommand {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        let mut stdout = child.stdout.take()?;
         let mut buffer: Vec<u8> = Vec::new();
-        if first_line_only {
-            // Listing needs the session row plus the first turn, which land in the first
-            // frames. 256 KB covers that and stops before a long transcript.
-            let mut chunk = [0u8; 16 * 1024];
-            while buffer.len() < 256 * 1024 {
-                match stdout.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(read) => buffer.extend_from_slice(&chunk[..read]),
-                    Err(_) => break,
-                }
-            }
+        // One byte more than the cap tells a longer log from one that fits.
+        let read = child.stdout.take()?.take(cap + 1).read_to_end(&mut buffer);
+        let truncated = buffer.len() as u64 > cap;
+        if truncated || read.is_err() {
             let _ = child.kill();
-            let _ = child.wait();
-        } else {
-            let mut chunk = [0u8; 64 * 1024];
-            loop {
-                match stdout.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(read) => buffer.extend_from_slice(&chunk[..read]),
-                    Err(_) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return None;
-                    }
-                }
-            }
-            let status = child.wait().ok()?;
-            if !status.success() {
-                return None;
-            }
+        }
+        let whole = child.wait().is_ok_and(|status| status.success());
+        let partial = !truncated && !whole;
+        if truncated || partial {
+            buffer.truncate(buffer.len().min(cap as usize));
+            let end = buffer.iter().rposition(|byte| *byte == b'\n');
+            buffer.truncate(end.map_or(0, |at| at + 1));
         }
         if buffer.is_empty() {
             return None;
         }
-        Some(String::from_utf8_lossy(&buffer).into_owned())
+        Some(LogText {
+            text: String::from_utf8_lossy(&buffer).into_owned(),
+            truncated,
+            partial,
+        })
     }
 
     fn locate() -> Option<PathBuf> {
