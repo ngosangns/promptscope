@@ -119,6 +119,7 @@ Requires macOS, Rust (stable), Go and [Task](https://taskfile.dev). From the rep
 
 ```bash
 task test          # cargo fmt check + clippy + cargo test (analyzer and CLI), then go vet + go test (updater)
+task coverage      # the same suites with line/branch coverage, failing below the floors in scripts/coverage.sh
 task cli:install   # release CLI + updater into ~/.local/share/promptscope/bin, symlink ~/.local/bin/promptscope
 task cli:build     # release CLI only, built in rust/target/release
 ```

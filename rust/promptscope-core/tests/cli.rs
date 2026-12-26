@@ -1239,3 +1239,538 @@ fn watch_flags_and_usage() {
     assert!(once.json);
     assert_eq!(once.interval, std::time::Duration::from_secs(180));
 }
+
+#[test]
+fn huge_since_span_is_a_usage_error_not_a_panic() {
+    let (_lab, environment) = library();
+    for args in [
+        vec!["sessions", "list", "--since", "999999999999999d", "--json"],
+        vec!["sessions", "list", "--since", "999999999999999h", "--json"],
+        vec!["sessions", "list", "--since", "999999999999999m", "--json"],
+        vec!["watch", "--since", "999999999999999d", "--once", "--json"],
+    ] {
+        let (code, stdout, stderr) = run(&environment, &args);
+        assert_eq!(code, 2, "{args:?}: {stdout}{stderr}");
+        let error = object(&stdout);
+        assert_eq!(error["error"]["code"], "usage", "{args:?}");
+    }
+}
+
+#[test]
+fn flag_parser_edges() {
+    let (lab, environment) = library();
+    let cases: &[(&[&str], i32, &str)] = &[
+        (&["scan", "--json=1"], 2, "--json does not take a value"),
+        (&["scan", "--json", "--json"], 2, "duplicate flag: --json"),
+        (&["scan", "extra"], 2, "unexpected argument: extra"),
+        (&["scan", "--=x", "--json"], 2, "unknown flag: --=x"),
+        (&["sessions", "list", "-x"], 2, "unknown flag: -x"),
+        (&["sessions", "list", "--"], 0, ""),
+        (
+            &["sessions", "list", "--", "extra"],
+            2,
+            "unexpected argument: extra",
+        ),
+        (
+            &["sessions", "list", "--source="],
+            2,
+            "missing value for --source",
+        ),
+        (
+            &["sessions", "list", "--source"],
+            2,
+            "missing value for --source",
+        ),
+        (&["sessions", "list", "--source", "-x"], 2, ""),
+        (
+            &["sessions", "list", "--source", "pi", "--source", "grok"],
+            2,
+            "duplicate flag: --source",
+        ),
+        (&["sessions", "list", "--source=pi", "--json"], 0, ""),
+        (&["report", "--section", ",,", "grok:g1"], 2, ""),
+        (&["report", "--section", "grok:g1"], 2, ""),
+        (
+            &["report", "--max-bytes", "x", "grok:g1"],
+            2,
+            "--max-bytes needs a positive integer",
+        ),
+        (
+            &["report", "--max-bytes", "05", "grok:g1"],
+            2,
+            "--max-bytes needs a positive integer",
+        ),
+        (
+            &["report", "grok", "a", "b", "--json"],
+            2,
+            "unexpected argument: b",
+        ),
+        (
+            &["report", "nope", "/tmp/x", "--json"],
+            2,
+            "session id must look like source:session",
+        ),
+        (&["report", "grok:g1", "--nope"], 2, "unknown flag: --nope"),
+        (
+            &["sessions", "nope", "--json"],
+            2,
+            "unknown command: sessions nope",
+        ),
+        (&["sessions", "show", "--json"], 2, "missing session id"),
+        (
+            &["sessions", "show", "grok:g1", "extra"],
+            2,
+            "unexpected argument: extra",
+        ),
+        (
+            &["sessions", "show", "grok:g1", "--nope"],
+            2,
+            "unknown flag: --nope",
+        ),
+        (
+            &["skill", "nope", "--json"],
+            2,
+            "unknown command: skill nope",
+        ),
+        (
+            &["skill", "install", "extra"],
+            2,
+            "unexpected argument: extra",
+        ),
+        (&["skill", "install", "--nope"], 2, "unknown flag: --nope"),
+        (
+            &["skill", "check", "extra"],
+            2,
+            "unexpected argument: extra",
+        ),
+        (&["skill", "check", "--nope"], 2, "unknown flag: --nope"),
+        (&["api", "extra"], 2, "unexpected argument: extra"),
+        (&["api", "--nope"], 2, "unknown flag: --nope"),
+        (&["api", "--provider"], 2, "missing value for --provider"),
+        (
+            &["version", "--json", "extra"],
+            2,
+            "unexpected argument: extra",
+        ),
+        (
+            &["schema", "--json", "report", "extra"],
+            2,
+            "unknown command: report extra",
+        ),
+        (&["schema", "--json", "nope"], 2, "unknown command: nope"),
+        (
+            &["watch", "--interval", "99999999999999999999m", "--once"],
+            2,
+            "",
+        ),
+    ];
+    for (args, code, message) in cases {
+        let (got, stdout, stderr) = run(&environment, args);
+        assert_eq!(got, *code, "{args:?}: {stdout}{stderr}");
+        if !message.is_empty() {
+            let both = format!("{stdout}{stderr}");
+            assert!(both.contains(message), "{args:?}: {both}");
+        }
+    }
+    let short = watch_options(&environment, &["watch", "--interval", "500"]);
+    assert_eq!(short.interval, std::time::Duration::from_millis(500));
+    let minute = watch_options(&environment, &["watch", "--interval=1m", "--once"]);
+    assert_eq!(minute.interval, std::time::Duration::from_secs(60));
+    let _ = lab;
+}
+
+#[test]
+fn relative_and_parent_paths_in_cwd_filter() {
+    let (_lab, environment) = library();
+    let parent = object(&run_ok(
+        &environment,
+        &["sessions", "list", "--cwd", "/work/pi/../pi", "--json"],
+    ));
+    assert_eq!(ids(&parent), ["pi:p1"]);
+    let dot = object(&run_ok(
+        &environment,
+        &["sessions", "list", "--cwd", "./no-such-dir", "--json"],
+    ));
+    assert_eq!(dot["sessions"], json!([]));
+    let current = object(&run_ok(
+        &environment,
+        &["sessions", "list", "--cwd", ".", "--json"],
+    ));
+    assert_eq!(current["sessions"], json!([]));
+}
+
+#[test]
+fn since_spans_units_and_dates() {
+    let (_lab, environment) = library();
+    for (since, expected) in [
+        ("30m", vec![]),
+        ("2h", vec![]),
+        ("2d", vec!["grok:gt", "grok:g1"]),
+        ("2026-10-22T00:00:00Z", vec!["grok:gt"]),
+        ("2026-10-21T12:00:00+07:00", vec!["grok:gt"]),
+        ("2026-10-21", vec!["grok:gt", "grok:g1"]),
+    ] {
+        let rows = object(&run_ok(
+            &environment,
+            &[
+                "sessions",
+                "list",
+                "--since",
+                since,
+                "--source",
+                "grok",
+                "--include-temporary",
+                "--json",
+            ],
+        ));
+        assert_eq!(ids(&rows), expected, "{since}");
+    }
+    let bad = run(
+        &environment,
+        &["sessions", "list", "--since", "1x", "--json"],
+    );
+    assert_eq!(bad.0, 2);
+}
+
+#[test]
+fn limit_caps_rows_newest_first() {
+    let (_lab, environment) = library();
+    let one = object(&run_ok(
+        &environment,
+        &[
+            "sessions",
+            "list",
+            "--include-temporary",
+            "--json",
+            "--limit",
+            "1",
+        ],
+    ));
+    assert_eq!(ids(&one).len(), 1);
+    let two = object(&run_ok(
+        &environment,
+        &[
+            "sessions",
+            "list",
+            "--include-temporary",
+            "--json",
+            "--limit",
+            "2",
+        ],
+    ));
+    assert_eq!(ids(&two).len(), 2);
+    assert_eq!(ids(&two)[0], ids(&one)[0]);
+}
+
+#[test]
+fn sessions_without_a_clock_sort_last_then_by_id() {
+    let (lab, environment) = library();
+    let db = lab.path("qoder-ide/main.sqlite");
+    let connection = rusqlite::Connection::open(&db).expect("open qoder db");
+    for id in ["zz-none", "aa-none", "tie-b", "tie-a"] {
+        let (created, updated): (Option<i64>, Option<i64>) = match id {
+            "tie-a" | "tie-b" => (Some(1_700_000_000_000), Some(1_700_000_000_000)),
+            _ => (None, None),
+        };
+        connection
+            .execute(
+                "insert into chat_sessions (session_id, title, cwd, created_at, updated_at) values (?1, ?2, '/work/q', ?3, ?4)",
+                rusqlite::params![id, id, created, updated],
+            )
+            .expect("insert qoder row");
+    }
+    let rows = object(&run_ok(&environment, &["sessions", "list", "--json"]));
+    let listed = ids(&rows);
+    let position = |id: &str| {
+        listed
+            .iter()
+            .position(|item| item == &format!("qoder-ide:{id}"))
+            .unwrap()
+    };
+    assert!(position("tie-a") < position("tie-b"));
+    assert!(position("tie-b") < position("aa-none"));
+    assert!(position("aa-none") < position("zz-none"));
+}
+
+#[test]
+fn report_text_modes_and_sections() {
+    let (_lab, environment) = library();
+    let summary = run_ok(&environment, &["report", "grok:g1", "--summary"]);
+    assert!(summary.starts_with("Grok title\n"));
+    assert!(summary.contains("\nstandingBytes "));
+
+    let all = "standing,transcript,sections,skills,mcp,tools,turns,heavy,steering,entries,notes";
+    let text = run_ok(&environment, &["report", "grok:g1", "--section", all]);
+    for key in all.split(',') {
+        assert!(text.lines().any(|line| line == key), "{key} missing");
+    }
+    assert!(text.contains("  user "));
+    let quiet = run_ok(
+        &environment,
+        &["report", "grok:g1", "--section", all, "--no-text"],
+    );
+    assert!(!quiet.contains(SECRET));
+    assert!(quiet.lines().any(|line| line == "turns"));
+    assert!(quiet.lines().any(|line| line == "entries"));
+    assert!(!quiet.contains("<user_query>"));
+
+    let tiny = object(&run_ok(
+        &environment,
+        &["report", "grok:g1", "--json", "--max-bytes", "10"],
+    ));
+    assert_eq!(tiny["truncated"], true);
+    assert_eq!(tiny["entries"], json!([]));
+    assert_eq!(tiny["standing"], json!([]));
+}
+
+#[test]
+fn scan_with_missing_roots_reports_notes() {
+    let lab = Lab::new();
+    let environment = PromptscopeEnvironment::new(lab.roots(), lab.path("no-skill"));
+    let text = run_ok(&environment, &["scan"]);
+    assert!(text.starts_with("sessions 0\n"));
+    assert!(text.contains("Not found: "));
+    let scan = object(&run_ok(&environment, &["scan", "--json"]));
+    validate("scan", &scan);
+    assert_eq!(scan["sessions"], 0);
+    assert!(!scan["notes"].as_array().unwrap().is_empty());
+    let api = run_ok(&environment, &["api"]);
+    assert!(api.contains("not found"));
+    let api = object(&run_ok(
+        &environment,
+        &["api", "--provider", "pi", "--json"],
+    ));
+    assert_eq!(api["providers"][0]["detected"], false);
+    let empty = run_ok(&environment, &["sessions", "list"]);
+    assert_eq!(empty, "");
+}
+
+#[test]
+fn skill_text_modes_and_failures() {
+    let (lab, environment) = library();
+    let dest = environment.skill_directory.clone();
+    let dry = run_ok(&environment, &["skill", "install", "--dry-run"]);
+    assert!(dry.starts_with("would install promptscope skill at "));
+    let installed = run_ok(&environment, &["skill", "install"]);
+    assert!(installed.starts_with("installed promptscope skill at "));
+    assert!(dest.join("SKILL.md").exists());
+    let synced = run_ok(&environment, &["skill", "check"]);
+    assert!(synced.starts_with("in sync "));
+
+    std::fs::remove_file(dest.join("SKILL.md")).unwrap();
+    std::fs::write(dest.join("sub").with_extension("txt"), "x").ok();
+    std::fs::create_dir_all(dest.join("nested")).unwrap();
+    std::fs::write(dest.join("nested/extra.md"), "x").unwrap();
+    std::fs::write(dest.join(".hidden"), "x").unwrap();
+    let drift = run(&environment, &["skill", "check"]);
+    assert_eq!(drift.0, 8);
+    assert!(drift.1.starts_with("drift "));
+    assert!(drift.1.contains("missing SKILL.md"));
+    assert!(drift.1.contains("extra nested/extra.md"));
+    assert!(!drift.1.contains(".hidden"));
+
+    // A dest that is a regular file cannot hold the skill.
+    let blocked = lab.write("blocked", "not a directory");
+    let failed = run(
+        &environment,
+        &[
+            "skill",
+            "install",
+            "--dest",
+            blocked.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert_eq!(failed.0, 5);
+    validate("error", &object(&failed.1));
+
+    let relative = run_ok(
+        &environment,
+        &[
+            "skill",
+            "install",
+            "--dest",
+            "rel-skill",
+            "--dry-run",
+            "--json",
+        ],
+    );
+    let relative = object(&relative);
+    assert!(relative["dest"].as_str().unwrap().ends_with("rel-skill"));
+}
+
+#[test]
+fn api_provider_text_and_refusals() {
+    let (_lab, environment) = library();
+    let only = run_ok(&environment, &["api", "--provider", "devin"]);
+    assert!(only.contains("devin  Devin"));
+    assert!(!only.contains("claude-code  Claude Code"));
+    let unknown = run(&environment, &["api", "--provider", "nope"]);
+    assert_eq!(unknown.0, 2);
+    assert!(unknown.2.contains("unknown source: nope"));
+}
+
+#[test]
+fn report_by_path_special_sources_and_missing_databases() {
+    let (lab, environment) = library();
+    let missing_db = lab.path("qoder-ide/missing.sqlite");
+    let missing = run(
+        &environment,
+        &[
+            "report",
+            "qoder-ide",
+            &format!("{}#s1", missing_db.display()),
+            "--json",
+        ],
+    );
+    assert_eq!(missing.0, 3, "{}", missing.1);
+    assert_eq!(object(&missing.1)["error"]["code"], "unavailable");
+
+    let bad_db = lab.write("qoder-ide/bad.sqlite", "not a database");
+    let broken = run(
+        &environment,
+        &[
+            "report",
+            "qoder-ide",
+            &format!("{}#s1", bad_db.display()),
+            "--json",
+        ],
+    );
+    assert_eq!(broken.0, 4, "{}", broken.1);
+    assert_eq!(object(&broken.1)["error"]["code"], "protocol");
+
+    let empty = lab.write("claude/projects/p/empty.jsonl", "");
+    let ready = run_ok(
+        &environment,
+        &["report", "claude-code", empty.to_str().unwrap(), "--json"],
+    );
+    let ready = object(&ready);
+    validate("report", &ready);
+
+    let blank = lab.write("claude/projects/p/blank.jsonl", "\n \n");
+    let blank_ok = run(
+        &environment,
+        &["report", "claude-code", blank.to_str().unwrap(), "--json"],
+    );
+    assert_eq!(blank_ok.0, 0, "{}", blank_ok.1);
+
+    let tex = lab.write("claude/projects/p/note.txt", "not json\n");
+    let wrong_ext = run(
+        &environment,
+        &["report", "claude-code", tex.to_str().unwrap(), "--json"],
+    );
+    assert_eq!(wrong_ext.0, 4);
+
+    // A directory where a JSONL log belongs is refused, not read as a session.
+    let dir = lab.path("claude/projects/p/dir.jsonl");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir_ref = run(
+        &environment,
+        &["report", "claude-code", dir.to_str().unwrap(), "--json"],
+    );
+    assert_eq!(dir_ref.0, 4);
+}
+
+#[test]
+fn report_by_path_grok_folder_and_kiro_cli() {
+    let (lab, environment) = library();
+    let grok = lab.path("grok/sessions/group/g1");
+    let report = object(&run_ok(
+        &environment,
+        &["report", "grok", grok.to_str().unwrap(), "--json"],
+    ));
+    validate("report", &report);
+
+    let no_log = lab.path("grok/sessions/empty-group/g2");
+    std::fs::create_dir_all(&no_log).unwrap();
+    let ready = object(&run_ok(
+        &environment,
+        &["report", "grok", no_log.to_str().unwrap(), "--json"],
+    ));
+    assert_eq!(ready["turns"], json!([]));
+
+    let grok_dir_missing = lab.path("grok/sessions/group/absent");
+    let missing = run(
+        &environment,
+        &[
+            "report",
+            "grok",
+            grok_dir_missing.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert_eq!(missing.0, 3);
+
+    let kiro = lab.write("kiro/sessions/cli/empty.json", "");
+    let empty = run(
+        &environment,
+        &["report", "kiro-cli", kiro.to_str().unwrap(), "--json"],
+    );
+    assert_eq!(empty.0, 4);
+
+    let kiro_bad = lab.write("kiro/sessions/cli/bad.json", "nope");
+    let bad = run(
+        &environment,
+        &["report", "kiro-cli", kiro_bad.to_str().unwrap(), "--json"],
+    );
+    assert_eq!(bad.0, 4);
+
+    let dsh_file = lab.write("dsh/sessions/d1/session.v4.jsonl", "not json\n");
+    let dsh_bad = run(
+        &environment,
+        &["report", "dsh", dsh_file.to_str().unwrap(), "--json"],
+    );
+    assert_eq!(dsh_bad.0, 4);
+
+    let codex_bad = lab.write("codex/sessions/x.jsonl", "not json\n");
+    let codex_err = run(
+        &environment,
+        &["report", "codex", codex_bad.to_str().unwrap(), "--json"],
+    );
+    assert_eq!(codex_err.0, 4);
+
+    let codex_empty = lab.write("codex/sessions/e.jsonl", "  \n");
+    let codex_ok = run(
+        &environment,
+        &["report", "codex", codex_empty.to_str().unwrap(), "--json"],
+    );
+    assert_eq!(codex_ok.0, 0, "{}", codex_ok.1);
+}
+
+#[test]
+fn sessions_show_and_watch_errors_are_plain_text() {
+    let (lab, environment) = library();
+    let missing = run(&environment, &["sessions", "show", "nope:x"]);
+    assert_eq!(missing.0, 3);
+    assert_eq!(missing.1, "");
+    assert!(missing.2.contains("session not found: nope:x"));
+    assert!(missing.2.contains("hint: run: promptscope sessions list"));
+
+    let grok = lab.path("grok/sessions/group/empty");
+    std::fs::create_dir_all(&grok).unwrap();
+    let bad = run(
+        &environment,
+        &["sessions", "list", "--source=pi", "--limit=1", "--json"],
+    );
+    assert_eq!(bad.0, 0);
+
+    let interval = run(&environment, &["watch", "--interval", "abc", "--json"]);
+    assert_eq!(interval.0, 2);
+    assert_eq!(object(&interval.1)["error"]["code"], "usage");
+    let since = run(&environment, &["watch", "--since", "later", "--json"]);
+    assert_eq!(since.0, 2);
+    let extra = run(&environment, &["watch", "extra", "--json"]);
+    assert_eq!(extra.0, 2);
+}
+
+#[test]
+fn since_span_that_overflows_the_calendar_is_refused() {
+    let (_lab, environment) = library();
+    for since in ["100000000000000d", "99999999999998d", "999999999999999h"] {
+        let (code, stdout, stderr) = run(
+            &environment,
+            &["sessions", "list", "--since", since, "--json"],
+        );
+        assert_eq!(code, 2, "{since}: {stdout}{stderr}");
+    }
+}

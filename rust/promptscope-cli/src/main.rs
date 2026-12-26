@@ -85,6 +85,8 @@ fn emit(stdout: &str, stderr: &str) {
     let _ = std::io::stderr().write_all(stderr.as_bytes());
 }
 
+const WINDOW_NOTICE: &str = "The Promptscope window app is not installed. To add it: curl -fsSL https://raw.githubusercontent.com/ngosangns/promptscope/main/install.sh | bash";
+
 /// Says once, in a terminal, how to add the window app. It covers the users
 /// whose older updater replaced the command and could not say so.
 fn window_notice() {
@@ -95,26 +97,29 @@ fn window_notice() {
     let (Ok(exe), Some(home)) = (std::env::current_exe(), std::env::var_os("HOME")) else {
         return;
     };
-    let home = PathBuf::from(home);
+    if let Some(notice) = window_notice_text(&exe, Path::new(&home)) {
+        eprintln!("{notice}");
+    }
+}
+
+/// The notice text the first time an installed copy runs without the app; None
+/// when the binary is elsewhere, the app exists, or the marker already exists.
+fn window_notice_text(exe: &Path, home: &Path) -> Option<&'static str> {
     let share = home.join(".local/share/promptscope");
     let installed = matches!(
         (exe.canonicalize(), share.join("bin").canonicalize()),
         (Ok(exe), Ok(bin)) if exe.starts_with(&bin)
     );
     if !installed || home.join("Applications/Promptscope.app").exists() {
-        return;
+        return None;
     }
     let marker = share.join("window-notice");
-    if std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(marker)
-        .is_ok()
-    {
-        eprintln!(
-            "The Promptscope window app is not installed. To add it: curl -fsSL https://raw.githubusercontent.com/ngosangns/promptscope/main/install.sh | bash"
-        );
-    }
+        .ok()?;
+    Some(WINDOW_NOTICE)
 }
 
 /// `promptscope update` is the Go updater installed beside this binary. A
@@ -192,4 +197,46 @@ fn is_executable(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn is_executable(path: &Path) -> bool {
     path.is_file()
+}
+
+#[cfg(test)]
+mod window_notice_tests {
+    use super::*;
+
+    #[test]
+    fn the_notice_is_shown_once_for_an_installed_copy_without_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let bin = home.join(".local/share/promptscope/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("promptscope-0.0.0-dev");
+        std::fs::write(&exe, "binary").unwrap();
+        assert_eq!(window_notice_text(&exe, home), Some(WINDOW_NOTICE));
+        assert!(home.join(".local/share/promptscope/window-notice").exists());
+        assert_eq!(window_notice_text(&exe, home), None);
+
+        // Another binary outside the install folder is left alone.
+        let other = home.join("elsewhere/promptscope");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        std::fs::write(&other, "binary").unwrap();
+        assert_eq!(window_notice_text(&other, home), None);
+
+        // A missing binary and a missing home are both quiet.
+        assert_eq!(window_notice_text(&home.join("missing"), home), None);
+        assert_eq!(window_notice_text(&exe, &home.join("no-home")), None);
+
+        // With the app installed there is nothing to say, even on first run.
+        let with_app = tempfile::tempdir().unwrap();
+        let app_bin = with_app.path().join(".local/share/promptscope/bin");
+        std::fs::create_dir_all(&app_bin).unwrap();
+        let app_exe = app_bin.join("promptscope-0.0.0-dev");
+        std::fs::write(&app_exe, "binary").unwrap();
+        std::fs::create_dir_all(with_app.path().join("Applications/Promptscope.app")).unwrap();
+        assert_eq!(window_notice_text(&app_exe, with_app.path()), None);
+    }
+
+    #[test]
+    fn window_notice_is_quiet_when_stderr_is_not_a_terminal() {
+        window_notice();
+    }
 }

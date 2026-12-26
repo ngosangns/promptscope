@@ -1099,3 +1099,270 @@ mod follow_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+    use std::io::ErrorKind;
+
+    fn options(root: &Path, once: bool) -> WatchOptions {
+        let mut roots = LibraryRoots::under(root);
+        // The tests use real subfolders of one temp home.
+        roots.grok = root.join(".grok");
+        roots.kiro = root.join(".kiro");
+        WatchOptions {
+            roots,
+            since: Utc::now() - chrono::Duration::hours(1),
+            sliding: true,
+            interval: Duration::from_millis(250),
+            once,
+            json: true,
+            now: Utc::now(),
+        }
+    }
+
+    fn write_pi_file(root: &Path, name: &str) -> PathBuf {
+        let path = root
+            .join(".pi/agent/sessions/proj")
+            .join(format!("{name}.jsonl"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let rows = [
+            serde_json::json!({"type": "session", "id": name, "timestamp": "2026-10-19T00:00:00Z", "cwd": "/work/pi"}),
+            serde_json::json!({"type": "message", "timestamp": "2026-10-19T00:00:01Z", "message": {"role": "user", "content": "hi"}}),
+        ];
+        let text = rows
+            .iter()
+            .map(|row| row.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn write_grok_folder(root: &Path, id: &str) -> PathBuf {
+        let folder = root.join(".grok/sessions/group").join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("summary.json"),
+            format!("{{\"info\":{{\"id\":\"{id}\",\"cwd\":\"/work/g\"}}}}"),
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("chat_history.jsonl"),
+            "{\"type\":\"user\",\"content\":\"hi\"}\n",
+        )
+        .unwrap();
+        folder
+    }
+
+    #[test]
+    fn text_snapshot_helpers_and_paths() {
+        assert_eq!(age_text(-5), "0s");
+        assert_eq!(age_text(59_999), "59s");
+        assert_eq!(age_text(60_000), "1m");
+        assert_eq!(age_text(3_600_000), "1h");
+        assert_eq!(truncate("abcdef", 3), "abc…");
+        assert_eq!(truncate("ab", 3), "ab");
+        let live = crate::live::LiveSession {
+            id: "grok:g".into(),
+            source: "grok".into(),
+            title: "T".into(),
+            cwd: "/w".into(),
+            model: None,
+            agent: None,
+            locator: "/tmp/g".into(),
+            updated_at: None,
+            last_activity_at: Some(1),
+            idle_ms: Some(1000),
+            state: crate::live::LiveState::Working,
+            transcript_bytes: 1,
+            context_percent: Some(12.6),
+            context_window: None,
+            prompt_tokens: None,
+            turn: 0,
+            last_entry: None,
+        };
+        let snapshot = LiveSnapshot::new(0, 1, true, 1000, vec![live.clone()], vec!["note".into()]);
+        let text = snapshot_text(&snapshot);
+        assert!(text.contains("live sessions 1  (1 working)"));
+        assert!(text.contains("ctx 13%"));
+        assert!(text.contains("note: note"));
+        let empty = LiveSnapshot::new(0, 1, true, 1000, vec![], vec![]);
+        assert!(snapshot_text(&empty).contains("no active sessions"));
+        let mut old = live.clone();
+        old.last_activity_at = None;
+        old.idle_ms = None;
+        old.context_percent = None;
+        old.title = "x".repeat(50);
+        let old = LiveSnapshot::new(0, 1, true, 1000, vec![old], vec![]);
+        let text = snapshot_text(&old);
+        assert!(text.contains("…"));
+        assert!(text.contains("ctx -"));
+        assert!(text.contains(" -"));
+
+        assert_eq!(
+            locator_path(&crate::models::SessionRef {
+                locator: "/a/b.sqlite#id".into(),
+                ..crate::models::SessionRef {
+                    id: "x".into(),
+                    session_id: "x".into(),
+                    source: crate::models::AgentSource::QoderIde,
+                    title: "x".into(),
+                    cwd: String::new(),
+                    model: None,
+                    agent: None,
+                    created_at: None,
+                    updated_at: None,
+                    locator: String::new(),
+                    transcript_bytes: 0,
+                    is_subagent: false,
+                    is_temporary: false,
+                    context_percent: None,
+                    fingerprint: String::new(),
+                }
+            }),
+            PathBuf::from("/a/b.sqlite")
+        );
+        for name in [
+            "a.jsonl",
+            "a.json",
+            "a.db",
+            "a.db-wal",
+            "a.db-shm",
+            "a.zst",
+            "a.zstd",
+            "main.sqlite",
+            "main.sqlite-wal",
+            "main.sqlite-shm",
+        ] {
+            assert!(
+                session_candidate_path(Path::new(&format!("/x/sessions/{name}"))),
+                "{name}"
+            );
+        }
+        assert!(session_candidate_path(Path::new(
+            "/x/ai-code-tracking/x.db"
+        )));
+        assert!(!session_candidate_path(Path::new("/x/other/a.jsonl")));
+        assert!(!session_candidate_path(Path::new("/x/sessions/")));
+        let roots = LibraryRoots::under(Path::new("/h"));
+        assert_eq!(watch_roots(&roots).len(), 11);
+    }
+
+    #[test]
+    fn watcher_starts_and_reports_missing_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".grok/sessions")).unwrap();
+        let mut opts = options(root, false);
+        // Duplicate root paths are watched once.
+        opts.roots.kiro = opts.roots.grok.clone();
+        let runner = Runner::new(&opts);
+        assert!(!runner
+            .runtime_notes
+            .iter()
+            .any(|note| note.contains("no session directory")));
+
+        let none = tempfile::tempdir().unwrap();
+        let quiet = Runner::new(&options(none.path(), false));
+        assert!(quiet
+            .runtime_notes
+            .iter()
+            .any(|note| note.contains("no session directory could be watched")));
+    }
+
+    #[test]
+    fn drain_events_marks_files_stems_folders_and_new_candidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = write_pi_file(root, "p1");
+        let folder = write_grok_folder(root, "g1");
+        let opts = options(root, true);
+        let mut runner = Runner::new(&opts);
+        let (sender, receiver) = mpsc::channel();
+        runner.events = receiver;
+        let now = Instant::now();
+
+        sender.send(file.clone()).unwrap();
+        sender.send(file.with_extension("json")).unwrap();
+        sender.send(folder.join("chat_history.jsonl")).unwrap();
+        sender.send(folder.join("nested/other.txt")).unwrap();
+        sender
+            .send(root.join(".claude/projects/new/s2.jsonl"))
+            .unwrap();
+        runner.drain_events(now);
+        assert!(runner.dirty.contains_key("pi:p1"));
+        assert!(runner.dirty.contains_key("grok:g1"));
+        let first_rescan = runner
+            .rescan_at
+            .expect("unknown transcript schedules rescan");
+        assert_eq!(first_rescan, now + UNKNOWN_RESCAN);
+
+        runner.drain_events(now + Duration::from_secs(5));
+        assert_eq!(runner.rescan_at, Some(first_rescan));
+        sender
+            .send(root.join(".claude/projects/new/s3.jsonl"))
+            .unwrap();
+        runner.drain_events(now + Duration::from_secs(10));
+        assert_eq!(
+            runner.rescan_at,
+            Some(first_rescan),
+            "the earlier rescan stays scheduled"
+        );
+        sender.send(root.join(".grok/settings.json")).unwrap();
+        runner.drain_events(now + Duration::from_secs(12));
+        assert_eq!(runner.rescan_at, Some(first_rescan));
+    }
+
+    #[test]
+    fn flush_dirty_reads_at_most_eight_per_tick() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for index in 0..10 {
+            write_pi_file(root, &format!("p{index}"));
+        }
+        let opts = options(root, true);
+        let mut runner = Runner::new(&opts);
+        let now = Instant::now();
+        let old = now - DEBOUNCE - Duration::from_secs(1);
+        for entry in runner.index.values_mut() {
+            entry.live = None;
+        }
+        runner.dirty.clear();
+        for index in 0..10 {
+            runner.dirty.insert(format!("pi:p{index}"), old);
+        }
+        runner.flush_dirty(now, opts.now.timestamp_millis());
+        assert_eq!(
+            runner.dirty.len(),
+            2,
+            "eight read, two left for the next tick"
+        );
+        assert_eq!(
+            runner
+                .index
+                .values()
+                .filter(|entry| entry.live.is_some())
+                .count(),
+            8
+        );
+    }
+
+    struct Failing(ErrorKind);
+    impl Write for Failing {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(self.0, "fail"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn watch_write_errors_break_pipe_is_ok_other_is_five() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = options(dir.path(), true);
+        assert_eq!(run_watch(&opts, &mut Failing(ErrorKind::BrokenPipe)), 0);
+        assert_eq!(run_watch(&opts, &mut Failing(ErrorKind::Other)), 5);
+    }
+}

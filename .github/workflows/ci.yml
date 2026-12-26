@@ -32,7 +32,7 @@ jobs:
           go-version-file: go/go.mod
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: rustfmt, clippy, llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
@@ -59,6 +59,9 @@ jobs:
           cargo fmt -p promptscope-core -p promptscope-cli -- --check
           cargo clippy -p promptscope-core -p promptscope-cli --all-targets -- -D warnings
           cargo test -p promptscope-core -p promptscope-cli
+
+      - name: Coverage floor
+        run: ./scripts/coverage.sh
 
   macos:
     runs-on: macos-15-intel
