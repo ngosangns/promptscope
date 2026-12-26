@@ -1,4 +1,4 @@
-use crate::json::{consider_heavy, double, string_value};
+use crate::json::{consider_heavy, count, double, percent, string_value};
 use crate::models::*;
 use crate::order::StableOrder;
 use crate::text::*;
@@ -307,7 +307,7 @@ impl KiroIdeAnalyzer {
                 }
                 "session_metadata" => {
                     if payload.get("key").and_then(Value::as_str) == Some("contextUsage") {
-                        context_percent = double(
+                        context_percent = percent(
                             payload
                                 .get("value")
                                 .and_then(|value| value.get("usagePercentage")),
@@ -754,10 +754,9 @@ pub fn cli_context(object: &Value) -> (Option<f64>, Option<i64>, Option<String>,
     let usage = conv.and_then(|conv| conv.get("last_context_usage"));
     let rts = state.and_then(|state| state.get("rts_model_state"));
     let info = rts.and_then(|rts| rts.get("model_info"));
-    let percent = double(usage.and_then(|usage| usage.get("percentage")))
-        .or_else(|| double(rts.and_then(|rts| rts.get("context_usage_percentage"))));
-    let window =
-        double(info.and_then(|info| info.get("context_window_tokens"))).map(|value| value as i64);
+    let percent = percent(usage.and_then(|usage| usage.get("percentage")))
+        .or_else(|| percent(rts.and_then(|rts| rts.get("context_usage_percentage"))));
+    let window = count(info.and_then(|info| info.get("context_window_tokens")));
     let model = info
         .and_then(|info| info.get("model_id"))
         .and_then(Value::as_str)

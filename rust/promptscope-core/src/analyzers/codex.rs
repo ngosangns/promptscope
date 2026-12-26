@@ -1,4 +1,4 @@
-use crate::json::{compact_len, content_text, int};
+use crate::json::{compact_len, content_text, count};
 use crate::models::*;
 use crate::order::StableOrder;
 use crate::text::*;
@@ -97,7 +97,7 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
                         rules_bytes = text.len() as i64;
                     }
                 }
-                if let Some(found) = int(payload.get("model_context_window")) {
+                if let Some(found) = count(payload.get("model_context_window")) {
                     context_window = Some(found);
                 }
                 if let Some(listed) = payload.get("tools").and_then(Value::as_array) {
@@ -275,13 +275,13 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
                             .and_then(Value::as_object)
                         {
                             // `input_tokens` already includes the cached prefix.
-                            let total = int(usage.get("input_tokens")).unwrap_or(0);
+                            let total = count(usage.get("input_tokens")).unwrap_or(0);
                             if total > 0 {
                                 prompt_tokens = Some(total);
                             }
                         }
                         if let Some(window) =
-                            info.and_then(|info| int(info.get("model_context_window")))
+                            info.and_then(|info| count(info.get("model_context_window")))
                         {
                             context_window = Some(window);
                         }

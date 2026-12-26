@@ -1,6 +1,6 @@
 mod support;
 
-use promptscope_core::text::{mcp_servers, sections, skills};
+use promptscope_core::text::{mcp_servers, sections, skill_name, skills};
 use promptscope_core::{AgentSource, LibraryScanner, SessionAnalyzer, SliceKind};
 use serde_json::json;
 use support::{kinds, standing_bytes, Lab};
@@ -1130,7 +1130,17 @@ fn claude_report_reads_usage_sidechains_and_compaction() {
             .bytes,
         "summary of earlier".len() as i64
     );
-    assert!(standing_bytes(&report, SliceKind::Other) > 0);
+    // Injected messages and the compaction summary are not what the user typed.
+    assert_eq!(
+        standing_bytes(&report, SliceKind::Other),
+        ("<system-reminder>ctx</system-reminder>".len() + "summary of earlier".len()) as i64
+    );
+    let user = report
+        .transcript
+        .iter()
+        .find(|slice| slice.kind == SliceKind::User)
+        .unwrap();
+    assert_eq!(user.bytes, "explain the code".len() as i64);
     assert!(report
         .notes
         .iter()
@@ -2085,4 +2095,19 @@ fn qoder_scan_keeps_archived_and_separates_sidechains() {
     assert_eq!(archived.model.as_deref(), Some("qwen3-max"));
     assert_eq!(archived.context_percent, Some(20.0));
     assert!(find("qoder-ide:deleted-1").is_none());
+}
+
+#[test]
+fn only_a_skill_file_under_a_skills_folder_names_a_skill() {
+    assert_eq!(
+        skill_name("/repo/.claude/skills/but/SKILL.md").as_deref(),
+        Some("but")
+    );
+    for other in [
+        "/work/notes/SKILL.md",
+        "/repo/skills/alpha/README.md",
+        "/repo/skills/SKILL.md.bak",
+    ] {
+        assert_eq!(skill_name(other), None, "{other}");
+    }
 }

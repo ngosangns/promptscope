@@ -1,4 +1,4 @@
-use crate::json::{compact_len, content_text, double, int};
+use crate::json::{compact_len, content_text, count, double, int, percent};
 use crate::models::*;
 use crate::order::StableOrder;
 use crate::text::*;
@@ -351,7 +351,7 @@ impl PiAccumulator {
         let usage = message.get("usage");
         let prompt = usage
             .map(|usage| {
-                int(usage.get("input")).unwrap_or(0) + int(usage.get("cacheRead")).unwrap_or(0)
+                count(usage.get("input")).unwrap_or(0) + count(usage.get("cacheRead")).unwrap_or(0)
             })
             .filter(|value| *value > 0);
         let mut first = true;
@@ -472,8 +472,8 @@ impl PiAccumulator {
         let turn = self.turn_index.max(1);
         match kind {
             "compaction" => {
-                let before = int(object.get("tokensBefore"));
-                let after = int(object.get("tokensAfter"));
+                let before = count(object.get("tokensBefore"));
+                let after = count(object.get("tokensAfter"));
                 let method = object
                     .get("method")
                     .and_then(Value::as_str)
@@ -584,7 +584,7 @@ impl PiAccumulator {
                         self.trajectory[index].failed = crashed;
                     }
                     Some("goal-completed") => {
-                        let used = int(data.and_then(|data| data.get("tokensUsed")))
+                        let used = count(data.and_then(|data| data.get("tokensUsed")))
                             .map(|tokens| format!(" · {tokens} tokens"))
                             .unwrap_or_default();
                         let index = add_entry(
@@ -680,13 +680,13 @@ impl PiAccumulator {
         let Some(usage) = message.get("usage") else {
             return;
         };
-        let input = int(usage.get("input")).unwrap_or(0);
-        let cache = int(usage.get("cacheRead")).unwrap_or(0);
+        let input = count(usage.get("input")).unwrap_or(0);
+        let cache = count(usage.get("cacheRead")).unwrap_or(0);
         let total = input + cache;
         if total > 0 {
             self.prompt_tokens = Some(total);
         }
-        if let Some(percent) = double(usage.get("contextPercent")) {
+        if let Some(percent) = percent(usage.get("contextPercent")) {
             if percent > 0.0 {
                 self.context_percent = Some(percent);
                 if total > 0 {
@@ -701,7 +701,7 @@ impl PiAccumulator {
             }
         }
         if let Some(snapshot) = message.get("contextSnapshot") {
-            if let Some(tokens) = int(snapshot.get("nonMessageTokens")) {
+            if let Some(tokens) = count(snapshot.get("nonMessageTokens")) {
                 self.non_message_tokens = Some(tokens);
             }
         }

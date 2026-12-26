@@ -1,4 +1,4 @@
-use crate::json::{compact_len, consider_heavy, content_text, int};
+use crate::json::{compact_len, consider_heavy, content_text, count, int};
 use crate::models::*;
 use crate::order::StableOrder;
 use crate::text::*;
@@ -653,7 +653,7 @@ fn stream_trajectory(path: &Path) -> Streamed {
         let meta = params.get("_meta");
         let at = clock_millis(meta.and_then(|meta| meta.get("agentTimestampMs")))
             .or_else(|| clock_millis(object.get("timestamp")));
-        if let Some(used) = int(meta.and_then(|meta| meta.get("totalTokens"))) {
+        if let Some(used) = count(meta.and_then(|meta| meta.get("totalTokens"))) {
             if used > 0 {
                 state.prompt_tokens = Some(used);
             }
@@ -667,7 +667,7 @@ fn stream_trajectory(path: &Path) -> Streamed {
         match kind {
             "user_message_chunk" => {
                 let prompt_index =
-                    int(update.get("_meta").and_then(|meta| meta.get("promptIndex")));
+                    count(update.get("_meta").and_then(|meta| meta.get("promptIndex")));
                 if let Some((last_kind, last_index)) = state.last_chunk.clone() {
                     if last_kind == "user"
                         && last_index < state.entries.len()
@@ -775,7 +775,7 @@ fn stream_trajectory(path: &Path) -> Streamed {
             }
             "auto_compact_started" => {
                 state.last_chunk = None;
-                let used = int(update.get("tokens_used"));
+                let used = count(update.get("tokens_used"));
                 let index = state.entries.len();
                 state.entries.push(TrajectoryEntry {
                     index,
@@ -796,8 +796,8 @@ fn stream_trajectory(path: &Path) -> Streamed {
                 if let Some(index) = state.compaction_at {
                     if index < state.entries.len() {
                         if let (Some(before), Some(after)) = (
-                            int(update.get("tokens_before")),
-                            int(update.get("tokens_after")),
+                            count(update.get("tokens_before")),
+                            count(update.get("tokens_after")),
                         ) {
                             state.entries[index].label =
                                 format!("compaction {before} → {after} tokens");
@@ -808,7 +808,7 @@ fn stream_trajectory(path: &Path) -> Streamed {
                     }
                 }
                 state.compaction_at = None;
-                if let Some(after) = int(update.get("tokens_after")) {
+                if let Some(after) = count(update.get("tokens_after")) {
                     state.prompt_tokens = Some(after);
                 }
             }

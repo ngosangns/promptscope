@@ -1,4 +1,4 @@
-use crate::json::{compact_len, int, parse_catalog_skills};
+use crate::json::{compact_len, count, parse_catalog_skills};
 use crate::models::*;
 use crate::order::StableOrder;
 use crate::text::*;
@@ -152,7 +152,7 @@ fn analyze(reference: &SessionRef, object: &Value, truncated: bool) -> SessionRe
                 let at = clock_millis(step.get("timestamp"));
                 let prompt = step
                     .get("metrics")
-                    .and_then(|metrics| int(metrics.get("prompt_tokens")));
+                    .and_then(|metrics| count(metrics.get("prompt_tokens")));
                 if prompt.is_some() {
                     prompt_tokens = prompt;
                 }

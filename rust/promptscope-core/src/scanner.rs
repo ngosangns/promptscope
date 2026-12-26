@@ -9,7 +9,7 @@ use crate::analyzers::pi::PiFamilyAnalyzer;
 use crate::analyzers::qoder_cli::QoderCliAnalyzer;
 use crate::analyzers::qoder_ide::QoderIdeAnalyzer;
 use crate::environment::LibraryRoots;
-use crate::json::content_text;
+use crate::json::{content_text, percent};
 use crate::models::*;
 use crate::text::*;
 use chrono::{DateTime, Utc};
@@ -1272,7 +1272,7 @@ fn qoder_ide_rows(db: &Path) -> (HashMap<String, QoderRow>, Option<String>) {
         let snapshot = snapshot.and_then(|text| serde_json::from_str::<Value>(&text).ok());
         let percent = snapshot
             .as_ref()
-            .and_then(|value| value.get("percentage").and_then(Value::as_f64));
+            .and_then(|value| percent(value.get("percentage")));
         let model = model.or_else(|| {
             snapshot
                 .as_ref()

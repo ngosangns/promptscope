@@ -11,6 +11,19 @@ pub fn int(value: Option<&Value>) -> Option<i64> {
     value.as_f64().map(|number| number.trunc() as i64)
 }
 
+/// A token, byte or window figure from a log. A negative one was not recorded,
+/// and one past 2^53 is capped so that adding a few never overflows.
+pub fn count(value: Option<&Value>) -> Option<i64> {
+    int(value)
+        .filter(|number| *number >= 0)
+        .map(|number| number.min(1 << 53))
+}
+
+/// A share or percentage from a log; a negative one was not recorded.
+pub fn percent(value: Option<&Value>) -> Option<f64> {
+    double(value).filter(|number| *number >= 0.0)
+}
+
 pub fn double(value: Option<&Value>) -> Option<f64> {
     let value = value?;
     value.as_f64()
