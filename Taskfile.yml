@@ -47,11 +47,13 @@ tasks:
       - task: cli:test
 
   formal:
-    desc: Model-check formal/ with TLC, then run the property tests
+    desc: Every formal check (formal/README.md). FORMAL_DEEP=1 runs more cases.
     cmds:
       - formal/check.sh
-      - cd rust && cargo test -p promptscope-core --lib -- follow_tests line_tests
+      - cd rust && cargo test -p promptscope-core -p promptscope-cli
       - cd go && go test ./...
+      - cd plugins/dsh-session-pane && node --test client.test.mjs formal.test.mjs && node view.test.mjs && node simulate.mjs
+      - cd apps/promptscope-gpui && cargo test --locked
 
   rust:test:
     desc: Format check, clippy, and tests for the Rust core and CLI

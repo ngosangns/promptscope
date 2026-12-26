@@ -250,8 +250,8 @@ proptest! {
     /// Closing adds bytes, keeps the longest span, and a failure stays.
     #[test]
     fn closing_an_entry_only_adds(
-        start in prop::option::of(0i64..100),
-        closes in prop::collection::vec((prop::option::of(0i64..100), 0i64..100, any::<bool>()), 0..5),
+        start in prop::option::of(0i64..6),
+        closes in prop::collection::vec((prop::option::of(0i64..6), 0i64..100, any::<bool>()), 0..5),
     ) {
         let mut entries = vec![TrajectoryEntry::new(0, start, 1, "tool", "t")];
         for (at, bytes, failed) in &closes {
@@ -369,6 +369,9 @@ fn markup() -> impl Strategy<Value = String> {
         Just("<b x=1>".to_string()),
         Just("</b>".to_string()),
         Just("<br/>".to_string()),
+        // Tags on lines of their own, which is what makes a section.
+        Just("\n<a>\n".to_string()),
+        Just("\n</a>\n".to_string()),
         Just("\n".to_string()),
         Just(" ".to_string()),
         "[a-z é<>/]{0,6}",
@@ -430,7 +433,16 @@ proptest! {
     fn one_instant_reads_the_same_in_every_form(seconds in 1_000_000_001i64..4_000_000_000) {
         let millis = seconds * 1000;
         let iso = chrono::DateTime::from_timestamp(seconds, 0).unwrap().to_rfc3339();
-        for value in [json!(seconds), json!(millis), json!(seconds.to_string()), json!(iso)] {
+        // A fraction of a second is dropped, as a number or as text.
+        let fraction = seconds as f64 + 0.5;
+        for value in [
+            json!(seconds),
+            json!(millis),
+            json!(seconds.to_string()),
+            json!(iso),
+            json!(fraction),
+            json!(fraction.to_string()),
+        ] {
             prop_assert_eq!(clock_millis(Some(&value)), Some(millis), "{}", value);
         }
     }

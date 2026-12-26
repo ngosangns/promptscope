@@ -1056,9 +1056,13 @@ mod follow_tests {
             let mut reference = template.clone();
             reference.id = id.into();
             reference.locator = root.join(locator).to_string_lossy().into_owned();
-            runner
-                .index
-                .insert(id.into(), IndexEntry { reference, live: None });
+            runner.index.insert(
+                id.into(),
+                IndexEntry {
+                    reference,
+                    live: None,
+                },
+            );
         }
         runner.rebuild_locators();
         let cases: &[(&str, &[&str], bool)] = &[

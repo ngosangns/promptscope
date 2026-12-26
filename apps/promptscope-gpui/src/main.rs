@@ -3545,6 +3545,48 @@ mod time_filter {
         }
     }
 
+    /// Every library of four sessions over times around the edges, with and
+    /// without a clock: the Replay window ends at the newest shown session and
+    /// holds exactly the shown ones within the range.
+    #[test]
+    fn the_replay_window_holds_the_shown_sessions_in_range() {
+        use crate::replay::{ReplayWindow, range_secs};
+        let span = range_secs("6h");
+        let newest = 1_000_000.0;
+        let times = [
+            0.0,
+            newest - span - 1.0,
+            newest - span,
+            newest - 1.0,
+            newest,
+        ];
+        for code in 0..5_usize.pow(4) {
+            let sessions: Vec<Session> = (0..4)
+                .map(|at| session("s", times[code / 5_usize.pow(at) % 5]))
+                .collect();
+            for shown in [vec![0, 1, 2, 3], vec![3, 1], vec![]] {
+                let window = ReplayWindow::of(&sessions, &shown, "6h");
+                let end = shown
+                    .iter()
+                    .map(|&index: &usize| sessions[index].updated)
+                    .filter(|&at| at > 0.0)
+                    .max_by(f64::total_cmp);
+                let Some(end) = end else {
+                    assert!(window.is_none(), "{code} {shown:?}");
+                    continue;
+                };
+                let window = window.expect("a session has a clock");
+                assert_eq!((window.start, window.end), (end - span, end));
+                let inside: Vec<usize> = shown
+                    .iter()
+                    .copied()
+                    .filter(|&index| sessions[index].updated >= end - span)
+                    .collect();
+                assert_eq!(window.indexes, inside, "{code} {shown:?}");
+            }
+        }
+    }
+
     #[test]
     fn range_keeps_only_sessions_newer_than_the_cutoff() {
         let now = 1_000_000.0;

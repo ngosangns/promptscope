@@ -671,7 +671,10 @@ mod tests {
             let old = std::fs::read_to_string(&older).unwrap_or_default();
             assert!(new.len() as u64 <= MAX_LOG_BYTES && old.len() as u64 <= MAX_LOG_BYTES);
             assert!(new.ends_with(&line));
-            assert!(written.ends_with(&(old + &new)), "a line went missing at {n}");
+            assert!(
+                written.ends_with(&(old + &new)),
+                "a line went missing at {n}"
+            );
         }
         assert!(older.exists(), "nothing rotated");
         #[cfg(unix)]
