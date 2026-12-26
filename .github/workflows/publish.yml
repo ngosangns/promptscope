@@ -1,0 +1,101 @@
+name: publish
+
+# The release path, started by scripts/release.sh X.Y.Z: write VERSION, push that
+# commit to main, run the whole CI on it, then tag it and make the draft release
+# with the command and the updater. scripts/release.sh adds the window and publishes.
+# Run again with the same version after a failure: a bump or a tag that is there
+# already is used, not made twice.
+#
+# A tag pushed with GITHUB_TOKEN starts no other workflow, so release.yml does not
+# run a second time. The tag is pushed only after CI passed.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, without the v (e.g. 0.5.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency: publish
+
+jobs:
+  cut:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.bump.outputs.sha }}
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: bump
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REF_NAME" = main ] || { echo "start publish from main, not $GITHUB_REF_NAME" >&2; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must be X.Y.Z, got '$VERSION'" >&2; exit 1; }
+          tag="v$VERSION"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # `^{}` is the commit of an annotated tag; a plain tag only matches the first.
+          existing="$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -1 | cut -f1)"
+          if [ -n "$existing" ]; then
+            echo "tag $tag exists: releasing that commit"
+            echo "sha=$existing" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          grep -qxF "## $VERSION" CHANGELOG.md || { echo "CHANGELOG.md has no '## $VERSION' section" >&2; exit 1; }
+          current="$(tr -d '[:space:]' < VERSION)"
+          if [ "$VERSION" != "$current" ]; then
+            latest="$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -1)"
+            [ "$latest" = "$VERSION" ] || { echo "$VERSION is older than $current" >&2; exit 1; }
+            printf '%s\n' "$VERSION" > VERSION
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "release $tag" VERSION
+            git push origin HEAD:main
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  gate:
+    needs: cut
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.cut.outputs.sha }}
+
+  draft:
+    needs: [cut, gate]
+    # Hosted arm64 runners are often never acquired; the files are cross-built.
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.cut.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.cut.outputs.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Push the tag
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            echo "tag $TAG exists"
+          else
+            git tag "$TAG"
+            git push origin "refs/tags/$TAG"
+          fi
+      - name: Build the command and the updater into the draft release
+        run: ./scripts/release-local.sh --tested --publish

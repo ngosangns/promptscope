@@ -98,16 +98,15 @@ tasks:
     cmds:
       - rm -rf rust/target-forge apps/promptscope-gpui/target-forge
 
+  release:
+    desc: "Release a version, command and window app (task release -- X.Y.Z)"
+    cmds:
+      - scripts/release.sh {{.CLI_ARGS}}
+
   release:build:
-    desc: Test and build the release assets in dist/ (no publish)
+    desc: Test and build the release files of VERSION in dist/ (no publish)
     cmds:
       - ./scripts/release-local.sh
-
-  release:publish:
-    desc: Test, build and publish the GitHub release for VERSION
-    prompt: This creates or updates a public GitHub release. Continue?
-    cmds:
-      - ./scripts/release-local.sh --publish
 
   dev:install:
     desc: Build the GUI in apps/promptscope-gpui and install "Promptscope Dev.app" into ~/Applications
