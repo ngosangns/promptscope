@@ -1,5 +1,5 @@
 use crate::analyzers::claude::{mcp_parts, note_read, note_skills};
-use crate::json::{compact_len, content_text, double, int};
+use crate::json::{compact_len, content_text, count, double, int, percent};
 use crate::models::*;
 use crate::order::StableOrder;
 use crate::text::*;
@@ -262,7 +262,7 @@ impl State {
         let usage = pending.usage.as_ref().and_then(Value::as_object);
         let recorded = usage_input(usage);
         let ratio = usage
-            .and_then(|usage| double(usage.get("context_usage_ratio")))
+            .and_then(|usage| percent(usage.get("context_usage_ratio")))
             .filter(|ratio| *ratio > 0.0);
         if let Some(credits) = usage
             .and_then(|usage| double(usage.get("credits")))
@@ -433,7 +433,7 @@ impl State {
             let hidden = object
                 .get("compactMetadata")
                 .and_then(Value::as_object)
-                .and_then(|meta| int(meta.get("preTokens")));
+                .and_then(|meta| count(meta.get("preTokens")));
             let trigger = object
                 .get("compactMetadata")
                 .and_then(Value::as_object)
@@ -646,7 +646,7 @@ impl State {
     }
 
     fn runtime_row(&mut self, at: Option<i64>, object: &Map<String, Value>) {
-        if let Some(window) = int(object.get("contextWindow")).filter(|window| *window > 0) {
+        if let Some(window) = count(object.get("contextWindow")).filter(|window| *window > 0) {
             self.context_window = Some(window);
         }
         let model = object
@@ -745,9 +745,9 @@ fn block_text<'a>(value: &'a Value, key: &str) -> &'a str {
 /// not be ignored. Cache reads are part of the prompt the model saw.
 fn usage_input(usage: Option<&Map<String, Value>>) -> Option<i64> {
     let usage = usage?;
-    let total = int(usage.get("input_tokens")).unwrap_or(0)
-        + int(usage.get("cache_read_input_tokens")).unwrap_or(0)
-        + int(usage.get("cache_creation_input_tokens")).unwrap_or(0);
+    let total = count(usage.get("input_tokens")).unwrap_or(0)
+        + count(usage.get("cache_read_input_tokens")).unwrap_or(0)
+        + count(usage.get("cache_creation_input_tokens")).unwrap_or(0);
     (total > 0).then_some(total)
 }
 

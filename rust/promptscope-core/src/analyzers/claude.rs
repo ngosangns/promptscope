@@ -1,4 +1,4 @@
-use crate::json::{compact_len, content_text, int};
+use crate::json::{compact_len, content_text, count};
 use crate::models::*;
 use crate::order::StableOrder;
 use crate::text::*;
@@ -283,7 +283,7 @@ fn analyze(reference: &SessionRef, text: &str, truncated: bool) -> SessionReport
                     let hidden = object
                         .get("compactMetadata")
                         .and_then(Value::as_object)
-                        .and_then(|meta| int(meta.get("preTokens")));
+                        .and_then(|meta| count(meta.get("preTokens")));
                     let label = hidden
                         .map(|tokens| format!("compaction · {tokens} tokens"))
                         .unwrap_or_else(|| "compaction".to_string());
@@ -385,9 +385,9 @@ fn close_turn(
 /// Claude bills the cached prefix apart but it is still the prompt the model saw.
 fn usage_input(usage: Option<&Map<String, Value>>) -> Option<i64> {
     let usage = usage?;
-    let total = int(usage.get("input_tokens")).unwrap_or(0)
-        + int(usage.get("cache_creation_input_tokens")).unwrap_or(0)
-        + int(usage.get("cache_read_input_tokens")).unwrap_or(0);
+    let total = count(usage.get("input_tokens")).unwrap_or(0)
+        + count(usage.get("cache_creation_input_tokens")).unwrap_or(0)
+        + count(usage.get("cache_read_input_tokens")).unwrap_or(0);
     (total > 0).then_some(total)
 }
 

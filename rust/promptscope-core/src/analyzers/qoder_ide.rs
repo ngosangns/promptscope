@@ -1,5 +1,5 @@
 use crate::analyzers::claude::{mcp_parts, note_skills};
-use crate::json::{compact_len, double, int};
+use crate::json::{compact_len, count, int, percent};
 use crate::models::*;
 use crate::order::StableOrder;
 use crate::text::*;
@@ -497,16 +497,16 @@ impl State {
             self.snapshot_model = Some(model.to_string());
         }
         self.token_counts_available = object.get("tokenCountsAvailable").and_then(Value::as_bool);
-        let window = int(object.get("maxTokens"))
+        let window = count(object.get("maxTokens"))
             .filter(|tokens| *tokens > 0)
-            .or_else(|| int(object.get("rawMaxTokens")).filter(|tokens| *tokens > 0));
+            .or_else(|| count(object.get("rawMaxTokens")).filter(|tokens| *tokens > 0));
         if let Some(window) = window {
             self.context_window = Some(window);
         }
-        if let Some(percent) = double(object.get("percentage")) {
+        if let Some(percent) = percent(object.get("percentage")) {
             self.context_percent = Some(percent * 100.0);
         }
-        if let Some(tokens) = int(object.get("totalTokens")).filter(|tokens| *tokens > 0) {
+        if let Some(tokens) = count(object.get("totalTokens")).filter(|tokens| *tokens > 0) {
             self.prompt_tokens = Some(tokens);
         }
         if let Some(categories) = object.get("categories").and_then(Value::as_array) {
@@ -518,8 +518,8 @@ impl State {
                     .get("name")
                     .and_then(Value::as_str)
                     .unwrap_or("category");
-                let percent = double(category.get("percentage")).unwrap_or(0.0) * 100.0;
-                let tokens = int(category.get("tokens")).unwrap_or(0);
+                let percent = percent(category.get("percentage")).unwrap_or(0.0) * 100.0;
+                let tokens = count(category.get("tokens")).unwrap_or(0);
                 let preview = if tokens > 0 {
                     format!("{percent:.1}% · {tokens} tokens")
                 } else {
@@ -553,8 +553,8 @@ impl State {
                             .or_else(|| map.get("text"))
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        let bytes = int(map.get("bytes"))
-                            .or_else(|| int(map.get("length")))
+                        let bytes = count(map.get("bytes"))
+                            .or_else(|| count(map.get("length")))
                             .unwrap_or(body.len() as i64);
                         total += bytes;
                         self.sections
@@ -575,8 +575,8 @@ impl State {
                         Value::String(text) => (text.as_str(), 0, None),
                         Value::Object(map) => {
                             let name = map.get("name").and_then(Value::as_str).unwrap_or("skill");
-                            let bytes = int(map.get("catalogBytes"))
-                                .or_else(|| int(map.get("bytes")))
+                            let bytes = count(map.get("catalogBytes"))
+                                .or_else(|| count(map.get("bytes")))
                                 .unwrap_or(0);
                             let path = map.get("path").and_then(Value::as_str);
                             (name, bytes, path)
@@ -613,8 +613,8 @@ impl State {
                     if name.is_empty() {
                         continue;
                     }
-                    let percent = double(skill.get("percentageOfContext")).unwrap_or(0.0) * 100.0;
-                    let tokens = int(skill.get("tokens")).unwrap_or(0);
+                    let percent = percent(skill.get("percentageOfContext")).unwrap_or(0.0) * 100.0;
+                    let tokens = count(skill.get("tokens")).unwrap_or(0);
                     let origin = skill.get("source").and_then(Value::as_str);
                     self.note_snapshot_skill(name, origin, percent, tokens);
                 }
@@ -634,8 +634,8 @@ impl State {
                                 .or_else(|| map.get("name"))
                                 .and_then(Value::as_str)
                                 .unwrap_or("server"),
-                            int(map.get("catalogBytes"))
-                                .or_else(|| int(map.get("bytes")))
+                            count(map.get("catalogBytes"))
+                                .or_else(|| count(map.get("bytes")))
                                 .unwrap_or(0),
                         ),
                         _ => continue,
@@ -658,8 +658,8 @@ impl State {
                                 .or_else(|| map.get("id"))
                                 .and_then(Value::as_str)
                                 .unwrap_or("tool"),
-                            int(map.get("definitionBytes"))
-                                .or_else(|| int(map.get("bytes")))
+                            count(map.get("definitionBytes"))
+                                .or_else(|| count(map.get("bytes")))
                                 .unwrap_or(0),
                         ),
                         _ => continue,
@@ -680,7 +680,7 @@ impl State {
             if !memory.is_empty() {
                 let declared: i64 = memory
                     .iter()
-                    .filter_map(|file| int(file.get("bytes")))
+                    .filter_map(|file| count(file.get("bytes")))
                     .filter(|bytes| *bytes > 0)
                     .sum();
                 let bytes = if declared > 0 {
@@ -813,7 +813,7 @@ fn analyze(reference: &SessionRef, connection: &Connection, session_id: &str) ->
                     .map(|items| {
                         items
                             .iter()
-                            .filter_map(|item| int(item.get("size")))
+                            .filter_map(|item| count(item.get("size")))
                             .sum::<i64>()
                     })
                     .unwrap_or(0);

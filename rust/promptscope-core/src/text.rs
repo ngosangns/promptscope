@@ -43,12 +43,16 @@ pub fn for_each_line<F: FnMut(&str) -> bool>(
             Ok(read) => read,
         };
         consumed += read;
+        // What was already buffered holds no newline; searching it again on
+        // every chunk made one long line take quadratic time.
+        let mut seen = buffer.len();
         buffer.extend_from_slice(&chunk[..read]);
         let mut start = 0usize;
-        while let Some(offset) = buffer[start..].iter().position(|byte| *byte == b'\n') {
-            let newline = start + offset;
+        while let Some(offset) = buffer[seen..].iter().position(|byte| *byte == b'\n') {
+            let newline = seen + offset;
             let line = String::from_utf8_lossy(&buffer[start..newline]).into_owned();
             start = newline + 1;
+            seen = start;
             if !yield_line(&line) {
                 stopped = true;
                 break;

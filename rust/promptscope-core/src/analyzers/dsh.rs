@@ -1,4 +1,4 @@
-use crate::json::{content_text, epoch_millis, int, parse_catalog_skills, CatalogPattern};
+use crate::json::{content_text, count, epoch_millis, int, parse_catalog_skills, CatalogPattern};
 use crate::models::*;
 use crate::order::StableOrder;
 use crate::text::*;
@@ -72,7 +72,7 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
             }
             "turn/start" => {
                 saw_turn = true;
-                current_turn = int(data.get("turn")).unwrap_or(current_turn + 1);
+                current_turn = count(data.get("turn")).unwrap_or(current_turn + 1);
             }
             "step/start" => {
                 step_start = epoch_millis(object.get("time"));
@@ -312,7 +312,7 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
                 }
             }
             "request/context" => {
-                context_window = int(data.get("contextWindow")).or(context_window);
+                context_window = count(data.get("contextWindow")).or(context_window);
                 if let Some(found) = dsh_non_empty(data.get("model")) {
                     model = Some(found);
                 }
@@ -383,11 +383,11 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
                 let usage = data.get("usage").and_then(Value::as_object);
                 // The prompt the provider saw is fresh input plus the cached prefix.
                 let input = usage
-                    .and_then(|usage| int(usage.get("inputTokens")))
+                    .and_then(|usage| count(usage.get("inputTokens")))
                     .map(|input| {
                         input
                             + usage
-                                .and_then(|usage| int(usage.get("cacheReadTokens")))
+                                .and_then(|usage| count(usage.get("cacheReadTokens")))
                                 .unwrap_or(0)
                     });
                 let parts = message
@@ -489,7 +489,7 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
                     .unwrap_or("");
                 if let Some(index) = compaction_entries.get(id).copied() {
                     if index < trajectory.len() {
-                        let hidden = int(data.get("shadowedTokenCount")).unwrap_or(0);
+                        let hidden = count(data.get("shadowedTokenCount")).unwrap_or(0);
                         let summary = content_text(data.get("summary")).len() as i64;
                         trajectory[index].bytes = summary;
                         trajectory[index].label = format!("compaction · {hidden} tokens → summary");
@@ -511,7 +511,7 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
             }
             "compaction/prune" => {
                 pruned_ranges += 1;
-                pruned_tokens += int(data.get("shadowedTokenCount")).unwrap_or(0);
+                pruned_tokens += count(data.get("shadowedTokenCount")).unwrap_or(0);
             }
             _ => {}
         }
