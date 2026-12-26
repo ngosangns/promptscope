@@ -68,6 +68,11 @@ tasks:
       - go vet ./...
       - go test ./...
 
+  coverage:
+    desc: Test everything with coverage and enforce the Rust and Go floors
+    cmds:
+      - ./scripts/coverage.sh
+
   uat:
     desc: User journeys on the built CLI and window over invented sessions (screenshots in uat/.work/shots)
     cmds:
