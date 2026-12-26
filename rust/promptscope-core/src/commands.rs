@@ -482,12 +482,13 @@ fn parse_since(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
             if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) {
                 let count: i64 = number.parse().ok()?;
                 let seconds = match unit {
-                    'd' => count * 86_400,
-                    'h' => count * 3_600,
-                    'm' => count * 60,
-                    _ => 0,
-                };
-                return Some(now - Duration::seconds(seconds));
+                    'd' => count.checked_mul(86_400),
+                    'h' => count.checked_mul(3_600),
+                    'm' => count.checked_mul(60),
+                    _ => Some(0),
+                }?;
+                return Duration::try_seconds(seconds)
+                    .and_then(|span| now.checked_sub_signed(span));
             }
         }
     }

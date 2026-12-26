@@ -487,6 +487,9 @@ impl KiroCliAnalyzer {
                 "Prompt" => {
                     let text = part_text(data.get("content"));
                     add(&mut transcript, SliceKind::User, text.len() as i64);
+                    if let Some(turn) = turns.last_mut() {
+                        turn.reply_bytes = turn_reply;
+                    }
                     turns.push(TurnMeasure {
                         index: turns.len() as i64 + 1,
                         preview: preview(&text, 90),
@@ -635,15 +638,15 @@ impl KiroCliAnalyzer {
                             );
                         }
                     }
-                    if !turns.is_empty() {
-                        let index = turns.len() - 1;
-                        turns[index].reply_bytes = turn_reply;
-                    }
                 }
                 _ => add(&mut transcript, SliceKind::Other, line.len() as i64),
             }
             true
         });
+
+        if let Some(turn) = turns.last_mut() {
+            turn.reply_bytes = turn_reply;
+        }
 
         let mut interpolated = false;
         for (turn, meta) in metas.iter().enumerate() {

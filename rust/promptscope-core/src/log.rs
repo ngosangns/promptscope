@@ -361,7 +361,8 @@ pub fn redact(text: &str) -> String {
             index += 1;
             continue;
         }
-        if at_word_start(bytes, index) {
+        // A key also ends a longer name, as in `GITHUB_TOKEN=`.
+        if at_word_start(bytes, index) || bytes[index - 1] == b'_' {
             if let Some(key_len) = SECRET_KEYS
                 .iter()
                 .find(|key| lower[index..].starts_with(*key))
@@ -375,6 +376,8 @@ pub fn redact(text: &str) -> String {
                     continue;
                 }
             }
+        }
+        if at_word_start(bytes, index) {
             if let Some(prefix) = SECRET_PREFIXES
                 .iter()
                 .find(|prefix| text[index..].starts_with(*prefix))
@@ -424,9 +427,11 @@ fn value_span(text: &str, after_key: usize) -> Option<(usize, usize)> {
     }
     let mut end = start;
     let value = &text[start..];
-    let scheme = ["Bearer ", "Basic ", "Token "]
-        .iter()
-        .find(|s| value.len() >= s.len() && value[..s.len()].eq_ignore_ascii_case(s));
+    let scheme = ["Bearer ", "Basic ", "Token "].iter().find(|s| {
+        value
+            .get(..s.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(s))
+    });
     if let Some(scheme) = scheme {
         end += scheme.len();
     }
