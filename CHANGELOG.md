@@ -4,6 +4,10 @@ Older versions: https://github.com/ngosangns/promptscope/releases
 
 ## Unreleased
 
+- **Fixed:** `promptscope update` never removed old copies of the updater, so one stayed behind for every release.
+- **Fixed:** the command stopped with a crash on a `--since` longer than the calendar, on a closed pipe, and on a log line with a secret next to non-English text.
+- **Fixed:** Kiro CLI sessions showed no reply text for turns without a tool call.
+- **Fixed:** a very long session took minutes to fit into the report.
 - **Fixed:** the hidden folder a killed `promptscope update` left in `~/Applications` is removed by a later update, after a day.
 
 ## 0.5.0
