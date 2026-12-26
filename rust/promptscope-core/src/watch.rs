@@ -1031,4 +1031,67 @@ mod follow_tests {
         left.sort();
         assert_eq!(left[0], Duration::from_millis(MAX_ANALYSES_PER_TICK as u64));
     }
+
+    /// Which session a filesystem event marks: the file itself, else its
+    /// sidecars (same folder and stem), else the session folder above it; a
+    /// transcript nobody knows asks for a rescan. Every ordered pair of events.
+    #[test]
+    fn an_event_marks_its_own_session_and_no_neighbour() {
+        let lab = Lab::new();
+        let root = lab._dir.path().join("x/sessions");
+        std::fs::create_dir_all(root.join("folder/deep")).unwrap();
+        for file in ["a.jsonl", "b.jsonl", "c.sqlite"] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        let (mut runner, events) = lab.runner();
+        let template = runner.index.values().next().unwrap().reference.clone();
+        runner.index.clear();
+        for (id, locator) in [
+            ("a", "a.jsonl"),
+            ("b", "b.jsonl"),
+            ("c1", "c.sqlite#1"),
+            ("c2", "c.sqlite#2"),
+            ("folder", "folder"),
+        ] {
+            let mut reference = template.clone();
+            reference.id = id.into();
+            reference.locator = root.join(locator).to_string_lossy().into_owned();
+            runner
+                .index
+                .insert(id.into(), IndexEntry { reference, live: None });
+        }
+        runner.rebuild_locators();
+        let cases: &[(&str, &[&str], bool)] = &[
+            ("a.jsonl", &["a"], false),
+            ("a.json", &["a"], false),
+            ("b.jsonl", &["b"], false),
+            ("c.sqlite", &["c1", "c2"], false),
+            ("c.sqlite-wal", &["c1", "c2"], false),
+            ("folder/updates.jsonl", &["folder"], false),
+            ("folder/deep/er.txt", &["folder"], false),
+            ("new.jsonl", &[], true),
+            ("new.txt", &[], false),
+        ];
+        let now = runner.started;
+        for first in cases {
+            for second in cases {
+                runner.dirty.clear();
+                runner.rescan_at = None;
+                for (path, ..) in [first, second] {
+                    events.send(root.join(path)).unwrap();
+                }
+                runner.drain_events(now);
+                let got: BTreeSet<&str> = runner.dirty.keys().map(String::as_str).collect();
+                let want: BTreeSet<&str> = first.1.iter().chain(second.1).copied().collect();
+                assert_eq!(got, want, "{} then {}", first.0, second.0);
+                assert_eq!(
+                    runner.rescan_at,
+                    (first.2 || second.2).then(|| now + UNKNOWN_RESCAN),
+                    "{} then {}",
+                    first.0,
+                    second.0
+                );
+            }
+        }
+    }
 }

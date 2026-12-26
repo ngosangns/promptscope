@@ -593,4 +593,94 @@ mod tests {
         assert!(current <= MAX_LOG_BYTES && rotated <= MAX_LOG_BYTES);
         assert!(current > 0 && rotated > 0);
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            failure_persistence: None,
+            ..Default::default()
+        })]
+
+        /// Highest first: `--log-level`, `--debug`, `-v`s, `PROMPTSCOPE_LOG`,
+        /// `PROMPTSCOPE_DEBUG`, off.
+        #[test]
+        fn the_level_comes_from_the_highest_source(
+            flag in proptest::option::of(0_usize..6),
+            debug in proptest::bool::ANY,
+            verbose in 0_usize..5,
+            env_level in proptest::option::of(0_usize..6),
+            env_debug in proptest::option::of(proptest::bool::ANY),
+        ) {
+            const LEVELS: [(&str, Level); 6] = [
+                ("off", Level::Off),
+                ("error", Level::Error),
+                ("warn", Level::Warn),
+                ("info", Level::Info),
+                ("debug", Level::Debug),
+                ("trace", Level::Trace),
+            ];
+            let mut line: Vec<&str> = vec!["scan"];
+            line.extend(std::iter::repeat_n("-v", verbose));
+            if debug {
+                line.push("--debug");
+            }
+            if let Some(at) = flag {
+                line.extend(["--log-level", LEVELS[at].0]);
+            }
+            let mut env = Vec::new();
+            if let Some(at) = env_level {
+                env.push(("PROMPTSCOPE_LOG", LEVELS[at].0));
+            }
+            if let Some(on) = env_debug {
+                env.push(("PROMPTSCOPE_DEBUG", if on { "1" } else { "0" }));
+            }
+            let expected = match (flag, debug, verbose, env_level, env_debug) {
+                (Some(at), ..) => LEVELS[at].1,
+                (None, true, ..) => Level::Debug,
+                (None, false, 1, ..) => Level::Info,
+                (None, false, 2, ..) => Level::Debug,
+                (None, false, 3.., ..) => Level::Trace,
+                (None, false, 0, Some(at), _) => LEVELS[at].1,
+                (None, false, 0, None, Some(true)) => Level::Debug,
+                (None, false, 0, None, _) => Level::Off,
+            };
+            let (config, rest) = resolve(&line, &env).unwrap();
+            proptest::prop_assert_eq!(config.level, expected);
+            proptest::prop_assert_eq!(rest, args(&["scan"]));
+        }
+    }
+
+    /// The log keeps at most two files of the size limit, the newest lines
+    /// with none missing in between, readable by the owner only.
+    #[test]
+    fn rotation_keeps_the_newest_lines_within_two_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("logs/promptscope.log");
+        let older = dir.path().join("logs/promptscope.log.1");
+        let chunk = (MAX_LOG_BYTES / 4) as usize;
+        let mut written = String::new();
+        let mut sink = Sink::open(&path).unwrap();
+        for n in 0..24usize {
+            // A later run picks the file up where this one left it.
+            if n % 7 == 6 {
+                sink = Sink::open(&path).unwrap();
+            }
+            let line = format!("{n:03} {}\n", "x".repeat(chunk / (1 + n % 3)));
+            sink.write(&line);
+            written.push_str(&line);
+            let new = std::fs::read_to_string(&path).unwrap();
+            let old = std::fs::read_to_string(&older).unwrap_or_default();
+            assert!(new.len() as u64 <= MAX_LOG_BYTES && old.len() as u64 <= MAX_LOG_BYTES);
+            assert!(new.ends_with(&line));
+            assert!(written.ends_with(&(old + &new)), "a line went missing at {n}");
+        }
+        assert!(older.exists(), "nothing rotated");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for file in [&path, &older] {
+                let mode = std::fs::metadata(file).unwrap().permissions().mode();
+                assert_eq!(mode & 0o077, 0, "{}", file.display());
+            }
+        }
+    }
 }
