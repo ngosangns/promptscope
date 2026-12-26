@@ -49,6 +49,7 @@ use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
     ActiveTheme as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
+use promptscope_core::SessionRef;
 use scan::{Digest, Library, STANDING_LABELS, Session};
 use serde_json::Value;
 #[cfg(feature = "devtools")]
@@ -72,9 +73,9 @@ pub(crate) const AGENTS: &[(&str, &str)] = &[
     ("qoder-ide", "Qoder IDE"),
 ];
 
-/// The digest cache keyed by session id, plus each session's resolved slot so
-/// the tax passes never re-hash the ids. `slots` is parallel to the session
-/// list and is built once, when the library loads.
+/// What each measured session carries, keyed by session id, plus each session's
+/// resolved slot so the tax passes never re-hash the ids. `slots` is parallel to
+/// the session list; it fills up as the sessions are measured.
 #[derive(Default)]
 pub(crate) struct Digests {
     list: Vec<Digest>,
@@ -98,6 +99,16 @@ impl Digests {
             list,
             by_id: index,
             slots,
+        }
+    }
+
+    /// Files the measurement of the session sitting at `index`.
+    fn insert(&mut self, index: usize, id: String, digest: Digest) {
+        let slot = self.list.len() as u32;
+        self.list.push(digest);
+        self.by_id.insert(id, slot);
+        if let Some(entry) = self.slots.get_mut(index) {
+            *entry = Some(slot);
         }
     }
 
@@ -132,6 +143,8 @@ struct Derived {
     skills: Vec<(String, i64)>,
     mcp: Vec<(String, i64)>,
     shown_bytes: u64,
+    /// How many of the shown sessions are in the prompt totals.
+    measured: usize,
     replay_window: Option<Rc<replay::ReplayWindow>>,
     /// Inputs the library-side fields were built from.
     library_key: String,
@@ -204,6 +217,10 @@ impl Derived {
             .map(|(name, _, bytes)| (name, bytes))
             .collect();
         self.shown_bytes = shown_bytes(sessions, shown);
+        self.measured = shown
+            .iter()
+            .filter(|&&index| digests.digest_of(index).is_some())
+            .count();
         self.shown_key = shown.to_vec();
         self.replay_window = replay::ReplayWindow::of(sessions, shown, range).map(Rc::new);
     }
@@ -230,6 +247,8 @@ impl Derived {
 struct PromptscopeWindow {
     sessions: Vec<Session>,
     digests: Digests,
+    /// Sessions are still being measured in the background.
+    measuring: bool,
     skipped: u32,
     notes: String,
     query: String,
@@ -290,6 +309,8 @@ struct PromptscopeWindow {
     /// Focused while Settings is up, so Escape closes it.
     settings_focus: FocusHandle,
     settings_focused: bool,
+    /// Takes the keyboard when no widget has it, so Escape is always heard.
+    page_focus: FocusHandle,
     window_handle: AnyWindowHandle,
     /// Width of the area beside the sidebar, from the last frame.
     content_width: f32,
@@ -357,6 +378,8 @@ impl Tables {
 
 /// Quiet period after a keystroke before the list refilters.
 const QUERY_DEBOUNCE_MS: u64 = 130;
+/// How long one background step measures before the page shows its results.
+const MEASURE_BATCH: Duration = Duration::from_millis(400);
 
 /// Reports kept for the Replay analysis panel. Older ones are read again.
 const REPLAY_REPORT_CACHE: usize = 32;
@@ -434,6 +457,7 @@ impl PromptscopeWindow {
         let mut window_state = Self {
             sessions: Vec::new(),
             digests: Digests::default(),
+            measuring: false,
             skipped: 0,
             notes: String::new(),
             query: saved.query.clone(),
@@ -476,6 +500,7 @@ impl PromptscopeWindow {
             tables: Tables::new(window, cx),
             settings_focus: cx.focus_handle(),
             settings_focused: false,
+            page_focus: cx.focus_handle(),
             window_handle: window.window_handle(),
             content_width: f32::from(window.viewport_size().width),
             narrow: false,
@@ -561,7 +586,7 @@ impl PromptscopeWindow {
     }
 
     /// Opens a session the tray picked, adding it when the library scan has
-    /// not seen the provider yet.
+    /// not seen it yet.
     pub(crate) fn open_live(&mut self, target: &LiveTarget, cx: &mut Context<Self>) {
         if !self.sessions.iter().any(|session| session.id == target.id) {
             self.sessions.push(session_from_target(target));
@@ -921,17 +946,16 @@ impl PromptscopeWindow {
             let loaded = cx
                 .background_spawn(async move {
                     let library = scan::scan(&home);
-                    let digests = scan::load_digests(&home);
                     let missing = missing_cwds(&library.sessions);
-                    (library, digests, missing)
+                    (library, missing)
                 })
                 .await;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
-                this.missing = loaded.2;
-                apply_library(this, loaded.0, loaded.1, cx);
+                this.missing = loaded.1;
+                apply_library(this, loaded.0, cx);
                 let found = this.sessions.len();
                 if found == 0 {
                     // Auto-hides: the empty page says the same, under the toast.
@@ -948,6 +972,63 @@ impl PromptscopeWindow {
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Measures what each session's requests carry, in the background: the
+    /// sessions the library shows by default first, newest first. The totals
+    /// follow as the measurements come in.
+    fn measure(&mut self, references: Vec<SessionRef>, cx: &mut Context<Self>) {
+        let mut left: Vec<(usize, SessionRef)> = references
+            .into_iter()
+            .enumerate()
+            .filter(|&(index, _)| self.digests.digest_of(index).is_none())
+            .collect();
+        // Taken from the end.
+        left.reverse();
+        left.sort_by_key(|(_, reference)| !reference.is_noise());
+        self.measuring = !left.is_empty();
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            while !left.is_empty() {
+                let (rest, found) = cx
+                    .background_spawn(async move {
+                        let started = std::time::Instant::now();
+                        let mut found = Vec::new();
+                        while started.elapsed() < MEASURE_BATCH
+                            && let Some((index, reference)) = left.pop()
+                        {
+                            if let Some(digest) = scan::measure(&reference) {
+                                found.push((index, reference.id, digest));
+                            }
+                        }
+                        (left, found)
+                    })
+                    .await;
+                left = rest;
+                let done = left.is_empty();
+                let current = this.update(cx, |this, cx| {
+                    if this.generation != generation {
+                        return false;
+                    }
+                    for (index, id, digest) in found {
+                        this.digests.insert(index, id, digest);
+                    }
+                    this.measuring = !done;
+                    this.derived.refresh_shown(
+                        &this.sessions,
+                        &this.digests,
+                        &this.shown,
+                        &this.replay_range,
+                    );
+                    cx.notify();
+                    true
+                });
+                if !matches!(current, Ok(true)) {
+                    return;
+                }
+            }
         })
         .detach();
     }
@@ -1258,11 +1339,31 @@ fn embedded_json(raw: &str) -> &str {
 fn apply_library(
     window: &mut PromptscopeWindow,
     library: Library,
-    digests: HashMap<String, Digest>,
     cx: &mut Context<PromptscopeWindow>,
 ) {
     window.skipped = library.skipped;
     window.notes = library.notes.join("\n");
+    // A log that did not change keeps its measurement.
+    let kept: HashMap<String, Digest> = {
+        let known: HashMap<&str, (&str, &Digest)> = window
+            .sessions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, session)| {
+                let digest = window.digests.digest_of(index)?;
+                Some((session.id.as_str(), (session.fingerprint.as_str(), digest)))
+            })
+            .collect();
+        library
+            .sessions
+            .iter()
+            .filter_map(|session| {
+                let (fingerprint, digest) = known.get(session.id.as_str())?;
+                (*fingerprint == session.fingerprint)
+                    .then(|| (session.id.clone(), (*digest).clone()))
+            })
+            .collect()
+    };
     window.sessions = library.sessions;
     // The tray can ask for a session this library has not listed yet; a live
     // row is added once and the next rescan replaces the list.
@@ -1288,7 +1389,8 @@ fn apply_library(
         }
     };
     scan::prepare_search_keys(&mut window.sessions);
-    window.digests = Digests::new(digests, &window.sessions);
+    window.digests = Digests::new(kept, &window.sessions);
+    window.measure(library.references, cx);
     window.selected = resume.clone();
     if window
         .replay_selected
@@ -1316,8 +1418,7 @@ fn apply_library(
     }
 }
 
-/// A live row the library scan has not seen yet, such as a provider the
-/// window does not scan. A later rescan keeps it only if the scanner agrees.
+/// A live row the library scan has not seen yet. A later rescan keeps it only if the scanner agrees.
 fn session_from_target(target: &LiveTarget) -> Session {
     let mut session = Session {
         id: target.id.clone(),
@@ -1384,6 +1485,9 @@ impl PromptscopeWindow {
             if self.settings_open {
                 window.focus(&self.settings_focus, cx);
             }
+        }
+        if window.focused(cx).is_none() {
+            window.focus(&self.page_focus, cx);
         }
     }
 
@@ -1582,6 +1686,7 @@ impl PromptscopeWindow {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.settings_open = false;
+                    cx.stop_propagation();
                     cx.notify();
                 }
             }))
@@ -1648,7 +1753,7 @@ impl Render for PromptscopeWindow {
             views::page(self, &self.derived.source_counts, cx)
         };
         let meta = format!(
-            "{} on disk · {} shown · cache {}",
+            "{} on disk · {} shown · {} measured",
             self.sessions.len(),
             self.shown.len(),
             self.digests.len()
@@ -1663,6 +1768,14 @@ impl Render for PromptscopeWindow {
             .right(meta);
         v_flex()
             .size_full()
+            .track_focus(&self.page_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.selected.is_some() {
+                    this.back_to_workspace();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .font_family(cx.theme().font_family.clone())
@@ -2262,6 +2375,9 @@ struct PromptDevState<'a> {
     busy: bool,
     sessions: usize,
     shown: usize,
+    /// Shown sessions in the prompt totals, and what those add up to.
+    measured: usize,
+    standing_bytes: i64,
     selected: Option<&'a str>,
     status: &'a str,
     screen: &'a str,
@@ -2295,6 +2411,8 @@ fn prompt_state_value(state: &PromptDevState<'_>) -> Value {
         "busy": state.busy,
         "sessions": state.sessions,
         "shown": state.shown,
+        "measured": state.measured,
+        "standingBytes": state.standing_bytes,
         "selected": state.selected,
         "status": state.status,
         "screen": state.screen,
@@ -2350,6 +2468,8 @@ fn prompt_state_schema() -> Value {
         json!({
             "sessions": {"type": "integer", "minimum": 0},
             "shown": {"type": "integer", "minimum": 0},
+            "measured": {"type": "integer", "minimum": 0},
+            "standingBytes": {"type": "integer", "minimum": 0},
             "selected": {"type": ["string", "null"]},
             "status": {"type": "string"},
             "tray": {"type": "object"},
@@ -2607,6 +2727,8 @@ impl ns_ui::DevControl for PromptscopeWindow {
                     busy: self.busy,
                     sessions: self.sessions.len(),
                     shown: self.shown.len(),
+                    measured: self.derived.measured,
+                    standing_bytes: self.derived.standing.iter().map(|(_, bytes)| *bytes).sum(),
                     selected: self.selected.as_deref(),
                     status: self.status.as_str(),
                     screen,
@@ -2977,6 +3099,8 @@ mod dev_contract_tests {
                 busy: true,
                 sessions: 8,
                 shown: 3,
+                measured: 2,
+                standing_bytes: 40,
                 selected: Some("dsh:one"),
                 status: "Ready",
                 screen: "session",
@@ -2988,6 +3112,8 @@ mod dev_contract_tests {
         assert_eq!(stamped["busy"], true);
         assert_eq!(stamped["sessions"], 8);
         assert_eq!(stamped["shown"], 3);
+        assert_eq!(stamped["measured"], 2);
+        assert_eq!(stamped["standingBytes"], 40);
         assert_eq!(stamped["selected"], "dsh:one");
         assert_eq!(stamped["status"], "Ready");
         assert_eq!(stamped["screen"], "session");
@@ -3002,6 +3128,8 @@ mod dev_contract_tests {
                 busy: false,
                 sessions: 0,
                 shown: 0,
+                measured: 0,
+                standing_bytes: 0,
                 selected: None,
                 status: "Scanning",
                 screen: "overview",
@@ -3124,18 +3252,15 @@ mod tax_equivalence {
                 skills: vec![Named {
                     name: "codebase-map".into(),
                     bytes: 0,
-                    detail: String::new(),
                 }],
                 mcp: vec![
                     Named {
                         name: "filesystem".into(),
                         bytes: 0,
-                        detail: String::new(),
                     },
                     Named {
                         name: "github".into(),
                         bytes: 500,
-                        detail: String::new(),
                     },
                 ],
                 standing: vec![
@@ -3169,7 +3294,6 @@ mod tax_equivalence {
                 skills: vec![Named {
                     name: "gitbutler".into(),
                     bytes: 42,
-                    detail: String::new(),
                 }],
                 mcp: Vec::new(),
                 standing: Vec::new(),
@@ -3186,12 +3310,10 @@ mod tax_equivalence {
                     skills: vec![Named {
                         name: "rust-gpui".into(),
                         bytes: 7,
-                        detail: String::new(),
                     }],
                     mcp: vec![Named {
                         name: "postgres".into(),
                         bytes: 10,
-                        detail: String::new(),
                     }],
                     standing: vec![Slice {
                         kind: "steering".into(),

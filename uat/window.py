@@ -141,6 +141,47 @@ def journeys(step, window_binary, cli_binary, root, workspace, shots):
             app.settle(1)
             assert state()["selected"] not in (None, first)
 
+        @step("W6b keyboard only: Escape leaves the session, Tab and arrows reach the sidebar")
+        def _():
+            app.key("escape")
+            app.settle()
+            assert state()["screen"] == "workspace" and state()["selected"] is None, state()["screen"]
+            app.send("open", id="grok:grok-1")
+            app.wait(lambda: not state()["busy"], "the report")
+            app.key("escape")
+            app.settle()
+            assert state()["screen"] == "workspace", "Escape after opening without a click"
+            # The sidebar is one Tab stop; arrows move inside it, Enter opens.
+            for _attempt in range(12):
+                app.key("tab")
+                app.key("home")
+                app.key("down")
+                app.key("enter")
+                app.settle(0.3)
+                if state()["screen"] == "replay":
+                    break
+            assert state()["screen"] == "replay", "Tab never reached the sidebar"
+            app.key("up")
+            app.key("enter")
+            app.settle()
+            assert state()["screen"] == "overview"
+            app.key("end")
+            app.key("enter")
+            app.settle()
+            assert state()["screen"] == "workspace", "the last workspace did not open"
+
+        @step("W6c prompt totals: every session is measured, whole library and one workspace")
+        def _():
+            app.send("overview")
+            app.wait(lambda: state()["measured"] == state()["shown"], "the measurements", 30)
+            everything = state()["standingBytes"]
+            assert everything > 0
+            app.settle(1)
+            shot("05b-overview-totals")
+            workspace_page()
+            assert 0 < state()["standingBytes"] <= everything
+            shot("05c-workspace-totals")
+
         @step("W7 filter by agent and go back")
         def _():
             workspace_page()

@@ -246,7 +246,6 @@ fn digest(rng: &mut Rng) -> Digest {
             } else {
                 400 + rng.below(9_000) as i64
             },
-            detail: String::new(),
         });
     }
     let mcp_count = 1 + rng.below(3);
@@ -255,7 +254,6 @@ fn digest(rng: &mut Rng) -> Digest {
         mcp.push(Named {
             name: MCPS[rng.below(MCPS.len())].to_string(),
             bytes: 1_000 + rng.below(40_000) as i64,
-            detail: String::new(),
         });
     }
     let standing_count = 4 + rng.below(3);

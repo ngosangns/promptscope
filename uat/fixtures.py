@@ -51,7 +51,7 @@ def claude(home, session, cwd, prompt, **kwargs):
 
 
 def library(home, workspace):
-    """One session per agent the window lists, plus the awkward ones.
+    """One session per agent, plus the awkward ones.
 
     Returns the ids every surface must list with temporary and subagent sessions hidden.
     """
@@ -120,16 +120,24 @@ def library(home, workspace):
         {"role": "assistant", "message": {"content": [{"type": "text", "text": "Renamed."}]}},
     ]))
 
+    write(home, ".qoder/projects/-w/qoder-1.jsonl", lines([
+        {"type": "user", "sessionId": "qoder-1", "cwd": workspace, "timestamp": stamp(9), "message": {"role": "user", "content": "tidy the imports"}},
+        {"type": "assistant", "sessionId": "qoder-1", "timestamp": stamp(9, 2), "message": {"id": "m1", "role": "assistant", "content": [{"type": "text", "text": "Tidied."}]}},
+    ]))
+
     # Hidden by default.
     claude(home, "claude-tmp", "/tmp/scratch", "throwaway question")
-    claude(home, "agent-child", workspace, "a subagent's question")
+    # Claude Code gives a subagent's rows its parent's session id.
+    folder = workspace.strip("/").replace("/", "-")
+    write(home, f".claude/projects/-{folder}/claude-vi/subagents/agent-child.jsonl",
+          lines([dict(row, isSidechain=True) for row in claude_rows("claude-vi", workspace, "a subagent's question")]))
     # A workspace folder that is gone.
     claude(home, "claude-gone", "/Users/uat/deleted-project", "work in a folder that was removed")
 
     return {
         "claude-code:claude-vi", "claude-code:claude-nfd", "claude-code:claude-long", "claude-code:claude-gone",
         "codex:codex-1", "grok:grok-1", "kiro-ide:kiro-ide-1", "kiro-cli:kiro-cli-1", "pi:pi-1", "omp:omp-1",
-        "devin:devin-1", "dsh:dsh-1", "cursor:cursor-1",
+        "devin:devin-1", "dsh:dsh-1", "cursor:cursor-1", "qoder-cli:qoder-1",
     }
 
 
