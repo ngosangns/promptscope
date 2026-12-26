@@ -9,6 +9,7 @@ use crate::report_json::ReportJSON;
 use crate::scanner::SessionAnalyzer;
 use crate::text::{dates_parse, file_size, for_each_line, is_dir, utc_string, JsonFile};
 use crate::watch::WatchOptions;
+use crate::zstd::LogText;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -1107,7 +1108,7 @@ fn log_status(reference: &SessionRef) -> LogRead {
             if is_dir(url) {
                 return LogRead::Unparsable;
             }
-            let Some(text) = DshLog::text(url) else {
+            let Some(LogText { text, .. }) = DshLog::text(url) else {
                 return LogRead::Unparsable;
             };
             if text.is_empty() {
@@ -1130,7 +1131,7 @@ fn log_status(reference: &SessionRef) -> LogRead {
             if is_dir(url) {
                 return LogRead::Unparsable;
             }
-            let Some(text) = CodexLog::text(url) else {
+            let Some(LogText { text, .. }) = CodexLog::text(url) else {
                 return LogRead::Unparsable;
             };
             if text.trim().is_empty() {

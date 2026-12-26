@@ -147,6 +147,16 @@ impl LiveSession {
         }
     }
 
+    /// The same session at a later moment: a log nobody writes to still ages.
+    pub fn at(&self, now_ms: i64) -> Self {
+        let idle_ms = self.last_activity_at.map(|at| (now_ms - at).max(0));
+        LiveSession {
+            idle_ms,
+            state: state_of(self.last_entry.as_ref(), idle_ms),
+            ..self.clone()
+        }
+    }
+
     pub fn to_value(&self) -> Value {
         json!({
             "agent": self.agent,

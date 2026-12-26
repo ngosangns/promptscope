@@ -186,9 +186,10 @@ func publishLink(l layout, versioned string) (linkBackup, error) {
 		}
 		backup = linkBackup{kind: linkBackupSymlink, target: target}
 	case info.Mode().IsRegular():
+		// A second name, not a move: the command exists at every instant.
 		aside := uniqueAside(l.dir)
-		if err := renameFile(l.link, aside); err != nil {
-			return linkBackup{}, fmt.Errorf("cannot move %s aside: %v", l.link, err)
+		if err := os.Link(l.link, aside); err != nil {
+			return linkBackup{}, fmt.Errorf("cannot keep %s: %v", l.link, err)
 		}
 		backup = linkBackup{kind: linkBackupRenamedFile, aside: aside}
 	default:
@@ -213,14 +214,11 @@ func restoreLink(link string, backup linkBackup) error {
 	case linkBackupSymlink:
 		return placeSymlink(link, backup.target)
 	default:
-		if _, err := os.Lstat(link); err == nil {
-			if err := os.Remove(link); err != nil {
-				return fmt.Errorf("cannot remove %s: %v", link, err)
-			}
-		}
 		if err := renameFile(backup.aside, link); err != nil {
 			return fmt.Errorf("cannot restore %s: %v", link, err)
 		}
+		// Renaming a file over its own second name leaves both.
+		_ = os.Remove(backup.aside)
 		return nil
 	}
 }

@@ -1,7 +1,7 @@
 use crate::models::LibraryScan;
 use crate::scanner::LibraryScanner;
 use chrono::{DateTime, Utc};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Homes the scanner reads. Tests pass a fixture. The CLI uses `live`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,7 +21,11 @@ pub struct LibraryRoots {
 
 impl LibraryRoots {
     pub fn live() -> Self {
-        let home = home_directory();
+        Self::under(&home_directory())
+    }
+
+    /// Every agent's folder under one home.
+    pub fn under(home: &Path) -> Self {
         LibraryRoots {
             grok: home.join(".grok"),
             kiro: home.join(".kiro"),

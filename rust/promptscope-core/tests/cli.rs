@@ -1170,10 +1170,10 @@ fn watch_once_streams_one_schema_valid_snapshot() {
         .find(|row| row["id"] == "pi:p1")
         .expect("pi row");
     assert_eq!(pi["lastEntry"]["kind"], "assistant");
-    // Pi records no update time here, so the scanner falls back to the file
-    // mtime, which the fixture clock clamps to now.
-    assert_eq!(pi["idleMs"], 0);
-    assert_eq!(pi["state"], "working");
+    // Pi records no update time in its header. The clock of the last message
+    // counts, not the file's mtime, which a copy or a sync also changes.
+    assert_eq!(pi["idleMs"], 4 * 24 * 60 * 60 * 1000);
+    assert_eq!(pi["state"], "idle");
 
     let future = object(
         watch_once(

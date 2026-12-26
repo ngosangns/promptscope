@@ -32,15 +32,15 @@ The **transcript** is the total text in the log (user, assistant, tool results, 
 
 **Pi** (`~/.pi/agent/sessions`) records the standing prompt in the `system.sections` message: preamble, rules, project context, skill catalog, MCP, and the `toolsAdded` schema.
 
-**OMP** (`~/.omp/agent/sessions`) uses the same JSONL format but does not store the system prompt text, only a `system-prompt-digest`. The app takes input tokens and `context %` from the usage of the last assistant turn, then counts the `SKILL.md` files that were read. A jsonl file inside the accompanying directory is a subagent.
+**OMP** (`~/.omp/agent/sessions`) uses the same JSONL format but does not store the system prompt text, only a `system-prompt-digest`. The app takes input tokens (`input + cacheRead + cacheWrite`, the same for Pi) and `context %` from the usage of the last assistant turn, then counts the `SKILL.md` files that were read. A jsonl file inside the accompanying directory is a subagent.
 
 **Devin CLI** (`~/.local/share/devin/cli/transcripts`) records system steps: identity, MCP catalog, `<available_skills>`, rules, and `tool_definitions`. `prompt_tokens` of the last agent turn is the input token count.
 
 **DSH** (`~/.dsh/sessions`) writes one append-only log, `session.v4.jsonl`, usually compressed as `.zstd`. The standing prompt is the rendered `system/message` plus the role-tagged `user/message` rows: rules, skill catalog, runtime snapshot. The tool schema is in the latest `request/header`. `inputTokens` of the last assistant turn is the input token count. Only v4 is read. Sessions with no turns are skipped, and sessions with `delegationDepth` greater than 0 are skipped or marked as subagents.
 
-**Claude Code** (`~/.claude/projects`) writes one JSONL per session with every message, tool call and tool result, each stamped. It does not record the system prompt, `CLAUDE.md`, the context window or the tool schemas. The standing figure is the injected meta messages (`isMeta`) and compaction summaries (`isCompactSummary`). Input tokens are `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` of the last assistant message. Sidechains (`isSidechain`) are subagents. Skills come from `Skill` calls and `SKILL.md` paths; MCP servers come from `mcp__server__tool` calls.
+**Claude Code** (`~/.claude/projects`) writes one JSONL per session with every message, tool call and tool result, each stamped. It does not record the system prompt, `CLAUDE.md`, the context window or the tool schemas. The standing figure is the injected meta messages (`isMeta`) and compaction summaries (`isCompactSummary`). Input tokens are `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` of the last assistant message. A transcript with only sidechain rows (`isSidechain`) is a subagent, listed under its own file name. Skills come from `Skill` calls and `SKILL.md` paths; MCP servers come from `mcp__server__tool` calls.
 
-**Codex** (`~/.codex/sessions`) writes a rollout JSONL, sometimes `.zst`. The standing prompt is `session_meta.instructions` plus `base_instructions`, the `AGENTS.md` that arrives as `turn_context.user_instructions`, and the tool schemas in `turn_context.tools`. `input_tokens` of the last `token_count` event is the recorded prompt size; the cached prefix is already inside it. `model_context_window` gives the context size, so the percent is computed. Function calls, reasoning, tool outputs, compactions, aborts and errors are all read.
+**Codex** (`~/.codex/sessions`) writes a rollout JSONL, sometimes `.zst`. The standing prompt is `session_meta.instructions` plus `base_instructions`, the `AGENTS.md` that arrives as `turn_context.user_instructions` or as a marked user message, and the tool schemas in `turn_context.tools`. Only the first `session_meta` counts: a fork copies the ones of the session it came from. `input_tokens` of the last `token_count` event is the recorded prompt size; the cached prefix is already inside it. `model_context_window` gives the context size, so the percent is computed. Function calls, reasoning, tool outputs, compactions, aborts and errors are all read.
 
 **Cursor** (`~/.cursor/projects`) writes `agent-transcripts/<id>/<id>.jsonl` with only `role` and `content`: no timestamps, tool results, model, token counts or system prompt. The app measures the transcript, turns, tool calls, the `SKILL.md` files the agent read, and MCP servers from the project cache (`mcps/<server>/tools/*.json`). The optional `ai-tracking/ai-code-tracking.db` supplies title, model and update time when it has them; the DB is opened read-only and is never required.
 
@@ -76,7 +76,7 @@ The same session page in the smallest window: one pane at a time, with a back ar
 
 darwin-arm64 build: <https://github.com/ngosangns/promptscope/releases/latest>
 
-A release has three assets: `promptscope-vX.Y.Z-darwin-arm64` (the CLI), `promptscope-update-vX.Y.Z-darwin-arm64` (the updater) and `SHA256SUMS`. `task release:build` runs the tests and writes them to `dist/`. `task release:publish` publishes that release. Pushing a `v*` tag makes GitHub Actions run the same script.
+A release holds `promptscope-vX.Y.Z-darwin-arm64` (the CLI), `promptscope-update-vX.Y.Z-darwin-arm64` (the updater), `promptscope-app-vX.Y.Z-darwin-arm64.zip` (the window) and `SHA256SUMS`. What changed is in [CHANGELOG.md](CHANGELOG.md).
 
 First install. The CLI and the updater go side by side, and `~/.local/bin/promptscope` points at the CLI:
 
@@ -98,7 +98,7 @@ promptscope update --check
 promptscope update
 ```
 
-`promptscope update` only replaces a symlink created by that install. It checks the GitHub `sha256` digest of both the CLI and the updater, runs `--version` on the new build, then renames the file into place. It never overwrites a running inode. It never downgrades, except `--force` when the version is equal to the current one. `--json` prints the result as JSON. The updater only supports darwin-arm64. A `cargo run` build has no updater next to it and `update` fails with a message saying so.
+`promptscope update` only replaces a symlink created by that install. It checks the GitHub `sha256` digest of both the CLI and the updater, runs `--version` on the new build, then renames the file into place. It never overwrites a running inode. It never downgrades; `--force` installs the current version again. To go back to an older version, run the installer below with `NS_INSTALL_TAG=vX.Y.Z` in front of `bash`. `--json` prints the result as JSON. The updater only supports darwin-arm64. A `cargo run` build has no updater next to it and `update` fails with a message saying so.
 
 ## Window app (macOS, Apple silicon)
 
@@ -123,7 +123,9 @@ task cli:install   # release CLI + updater into ~/.local/share/promptscope/bin, 
 task cli:build     # release CLI only, built in rust/target/release
 ```
 
-`task --list` lists every command. `VERSION` is the version source of truth; `cli:install` and the release script pass it to the Rust build as `PROMPTSCOPE_RELEASE_VERSION` for that build only.
+`task --list` lists every command. To release, add a `## X.Y.Z` section to `CHANGELOG.md` on `main` and run `task release -- X.Y.Z` on a Mac with Apple silicon: GitHub Actions writes `VERSION`, runs the tests, tags and makes a draft release; the Mac adds the window and publishes it. `task release:build` only builds the files into `dist/`.
+
+`VERSION` is the version source of truth; `cli:install` and the release script pass it to the Rust build as `PROMPTSCOPE_RELEASE_VERSION` for that build only.
 
 ## CLI
 

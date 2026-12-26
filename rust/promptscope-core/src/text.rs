@@ -209,6 +209,9 @@ pub fn clean_query(text: &str) -> Option<String> {
         ("<permissions instructions>", "</permissions instructions>"),
         ("<system-reminder>", "</system-reminder>"),
         ("<command-message>", "</command-message>"),
+        (AGENTS_MD.0, AGENTS_MD.1),
+        ("<turn_aborted>", "</turn_aborted>"),
+        ("<subagent_notification>", "</subagent_notification>"),
     ] {
         rest = strip_block(&rest, open, close);
     }
@@ -222,6 +225,18 @@ pub fn clean_query(text: &str) -> Option<String> {
         return None;
     }
     Some(preview(trimmed, 200))
+}
+
+/// How Codex wraps AGENTS.md in a user message.
+const AGENTS_MD: (&str, &str) = ("# AGENTS.md instructions for ", "</INSTRUCTIONS>");
+
+/// The AGENTS.md block at the start of a Codex user message.
+pub fn agents_md(text: &str) -> Option<&str> {
+    if !text.starts_with(AGENTS_MD.0) {
+        return None;
+    }
+    let end = text.find(AGENTS_MD.1)? + AGENTS_MD.1.len();
+    Some(&text[..end])
 }
 
 fn strip_block(text: &str, open: &str, close: &str) -> String {

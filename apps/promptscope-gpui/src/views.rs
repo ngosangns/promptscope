@@ -117,20 +117,49 @@ fn stat(value: String, caption: impl Into<SharedString>, cx: &App) -> AnyElement
         .into_any_element()
 }
 
-/// Zero means nothing was measured, not that the prompt is empty.
-fn standing_stat(total: i64, cx: &App) -> AnyElement {
+/// What the shown sessions' requests carry, and how many of them that covers.
+fn standing_stat(window: &PromptscopeWindow, cx: &App) -> AnyElement {
+    let total: i64 = window
+        .derived
+        .standing
+        .iter()
+        .map(|(_, bytes)| *bytes)
+        .sum();
     if total == 0 {
-        return stat(
-            "\u{2014}".into(),
-            "Not measured here. Open a session to see its prompt.",
-            cx,
-        );
+        return stat("\u{2014}".into(), nothing_measured(window), cx);
     }
+    let shown = window.shown.len();
+    let measured = window.derived.measured;
+    let covered = if measured < shown {
+        format!(
+            "{} of {}",
+            ui::grouped(measured as i64),
+            ui::plural(shown, "session")
+        )
+    } else {
+        ui::plural(shown, "session")
+    };
+    let more = if window.measuring && measured < shown {
+        ", still measuring"
+    } else {
+        ""
+    };
     stat(
         ui::tokens(total),
-        format!("{}, summed over cached sessions", ui::exact_tokens(total)),
+        format!("{}, summed over {covered}{more}", ui::exact_tokens(total)),
         cx,
     )
+}
+
+/// Why the prompt totals are empty.
+fn nothing_measured(window: &PromptscopeWindow) -> &'static str {
+    if window.shown.is_empty() {
+        "No session matches the filters."
+    } else if window.measuring && window.derived.measured < window.shown.len() {
+        "Measuring the sessions\u{2026}"
+    } else {
+        "The agents shown here do not record their standing prompt."
+    }
 }
 
 fn shown_caption(hide_noise: bool, hide_missing: bool) -> &'static str {
@@ -162,12 +191,6 @@ fn overview_page(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>
         .content(EmptyContent::new().child(rescan_button(window, cx)))
         .into_any_element()
     } else {
-        let standing_total: i64 = window
-            .derived
-            .standing
-            .iter()
-            .map(|(_, bytes)| *bytes)
-            .sum();
         let skipped = if window.skipped > 0 {
             format!(
                 "{} left out: empty or unreadable",
@@ -192,7 +215,7 @@ fn overview_page(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>
                     ),
                     1,
                 )
-                .item("Standing prompt", standing_stat(standing_total, cx), 1),
+                .item("Standing prompt", standing_stat(window, cx), 1),
         );
         let sources = &window.derived.agent_breakdown;
         if !sources.is_empty() {
@@ -212,12 +235,7 @@ fn overview_page(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>
                 .child(ui::heading("Scan notes"))
                 .child(ui::note(window.notes.clone(), cx));
         }
-        body.child(prompt_breakdowns(
-            window,
-            "No prompt data is cached for this filter. Open a session to read its full transcript.",
-            cx,
-        ))
-        .into_any_element()
+        body.child(prompt_breakdowns(window, cx)).into_any_element()
     };
     v_flex()
         .size_full()
@@ -235,12 +253,12 @@ fn overview_page(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>
 }
 
 /// Components, skills, and MCP servers summed over the sessions in view.
-fn prompt_breakdowns(window: &PromptscopeWindow, empty: &'static str, cx: &App) -> Div {
+fn prompt_breakdowns(window: &PromptscopeWindow, cx: &App) -> Div {
     let mut body = v_flex().w_full().gap_2();
     let standing = &window.derived.standing;
     body = body.child(ui::heading("Prompt components"));
     if standing.is_empty() {
-        body = body.child(ui::note(empty, cx));
+        body = body.child(ui::note(nothing_measured(window), cx));
     } else {
         body = body
             .child(ui::note(
@@ -322,13 +340,10 @@ fn workspace_overview(window: &PromptscopeWindow, cx: &App) -> Div {
                     "Transcript size",
                     stat(ui::tokens(bytes), ui::exact_tokens(bytes), cx),
                     1,
-                ),
+                )
+                .item("Standing prompt", standing_stat(window, cx), 1),
         )
-        .child(prompt_breakdowns(
-            window,
-            "No prompt data is cached for this workspace. Open a session to read its full transcript.",
-            cx,
-        ))
+        .child(prompt_breakdowns(window, cx))
 }
 
 /// The open workspace's path, as the page names it.

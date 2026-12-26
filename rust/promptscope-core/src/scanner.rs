@@ -204,6 +204,7 @@ fn scan_grok(root: &Path) -> Vec<SessionRef> {
                 .to_string();
             let title = non_empty(summary.get("generated_title"))
                 .or_else(|| non_empty(summary.get("session_summary")))
+                .or_else(|| grok_prompt_title(&child.join("chat_history.jsonl")))
                 .unwrap_or_else(|| "Untitled".to_string());
             let updated = parse_date(summary.get("updated_at"))
                 .or_else(|| parse_date(summary.get("last_active_at")));
@@ -235,6 +236,33 @@ fn scan_grok(root: &Path) -> Vec<SessionRef> {
         }
     }
     sessions
+}
+
+/// The first request in a Grok log whose session has no title yet. The log opens
+/// with the system prompt and injected blocks, which are not requests.
+fn grok_prompt_title(path: &Path) -> Option<String> {
+    let mut title = None;
+    for_each_line(path, 512 * 1024, |line| {
+        let Some(object) = JsonFile::line_object(line) else {
+            return true;
+        };
+        if object.get("type").and_then(Value::as_str) != Some("user") {
+            return true;
+        }
+        let text = content_text(object.get("content"));
+        let body = match user_query(&text) {
+            Some(query) => query,
+            None if text.trim_start().starts_with('<') => return true,
+            None => text,
+        };
+        let shown = preview(&body, 90);
+        if shown.is_empty() {
+            return true;
+        }
+        title = Some(shown);
+        false
+    });
+    title
 }
 
 fn scan_kiro(root: &Path) -> (Vec<SessionRef>, i64) {
@@ -417,7 +445,12 @@ fn pi_session(path: &Path, source: AgentSource, subagent: bool) -> SessionRef {
     } else {
         header.title.clone()
     };
-    let updated = header.updated.or(modified).or(header.created);
+    // `title` rows carry the time of the title, not of the session.
+    let updated = header
+        .updated
+        .max(last_stamp(path))
+        .or(modified)
+        .or(header.created);
     SessionRef {
         id: format!("{}:{session_id}", source.raw()),
         source,
@@ -435,6 +468,14 @@ fn pi_session(path: &Path, source: AgentSource, subagent: bool) -> SessionRef {
         context_percent: None,
         fingerprint: format!("{}|{}", file_size(path), epoch_text(updated)),
     }
+}
+
+/// The recorded time of the newest row, from the end of the log.
+fn last_stamp(path: &Path) -> Option<DateTime<Utc>> {
+    tail(path, 64 * 1024).lines().rev().find_map(|line| {
+        let millis = clock_millis(JsonFile::line_object(line)?.get("timestamp"))?;
+        DateTime::<Utc>::from_timestamp_millis(millis)
+    })
 }
 
 #[derive(Default)]
@@ -663,7 +704,11 @@ fn scan_claude(root: &Path) -> Vec<SessionRef> {
         }
         let header = claude_header(&file);
         let folder = file_stem(&file);
-        let session_id = if header.id.is_empty() {
+        let locator = file.to_string_lossy().into_owned();
+        let own_file = locator.contains("/subagents/") || folder.starts_with("agent-");
+        let subagent = header.subagent() || own_file;
+        // A subagent's rows carry the id of the session that started it.
+        let session_id = if header.id.is_empty() || own_file {
             folder.clone()
         } else {
             header.id.clone()
@@ -675,9 +720,6 @@ fn scan_claude(root: &Path) -> Vec<SessionRef> {
             header.title.clone()
         };
         let updated = modified.or(header.created);
-        let locator = file.to_string_lossy().into_owned();
-        let subagent =
-            header.subagent || locator.contains("/subagents/") || folder.starts_with("agent-");
         sessions.push(SessionRef {
             id: format!("claude-code:{session_id}"),
             source: AgentSource::ClaudeCode,
@@ -706,7 +748,16 @@ struct ClaudeHeader {
     title: String,
     model: Option<String>,
     created: Option<DateTime<Utc>>,
-    subagent: bool,
+    plain_rows: i64,
+    sidechain_rows: i64,
+}
+
+impl ClaudeHeader {
+    /// Older versions wrote subagent rows into the main transcript; only a file
+    /// with nothing else is a subagent's.
+    fn subagent(&self) -> bool {
+        self.sidechain_rows > 0 && self.plain_rows == 0
+    }
 }
 
 fn claude_header(path: &Path) -> ClaudeHeader {
@@ -719,12 +770,10 @@ fn claude_header(path: &Path) -> ClaudeHeader {
         if header.created.is_none() {
             header.created = parse_date(object.get("timestamp"));
         }
-        if object
-            .get("isSidechain")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            header.subagent = true;
+        match object.get("isSidechain").and_then(Value::as_bool) {
+            Some(true) => header.sidechain_rows += 1,
+            Some(false) => header.plain_rows += 1,
+            None => {}
         }
         if let Some(id) = non_empty(object.get("sessionId")) {
             header.id = id;
@@ -837,6 +886,7 @@ struct CodexHeader {
 
 fn codex_header(path: &Path) -> CodexHeader {
     let mut header = CodexHeader::default();
+    let mut saw_meta = false;
     let Some(text) = CodexLog::prefix(path) else {
         return header;
     };
@@ -848,6 +898,11 @@ fn codex_header(path: &Path) -> CodexHeader {
         match object.get("type").and_then(Value::as_str).unwrap_or("") {
             "session_meta" => {
                 let Some(payload) = payload else { continue };
+                // The first one is this session's; a fork copies its parent's after it.
+                if saw_meta {
+                    continue;
+                }
+                saw_meta = true;
                 if let Some(id) = non_empty(payload.get("id")) {
                     header.id = id;
                 }
@@ -1126,7 +1181,9 @@ fn scan_qoder_cli(
             continue;
         }
         let header = qoder_header(&file);
-        let id = if header.id.is_empty() {
+        // Like Claude Code, a transcript under `subagents/` may carry the id of the
+        // session that started it.
+        let id = if header.id.is_empty() || file.to_string_lossy().contains("/subagents/") {
             file_stem(&file)
         } else {
             header.id.clone()

@@ -1,8 +1,9 @@
+use crate::analyzers::codex::plain_log;
 use crate::json::{content_text, count, epoch_millis, int, parse_catalog_skills, CatalogPattern};
 use crate::models::*;
 use crate::order::StableOrder;
 use crate::text::*;
-use crate::zstd::ZstdCommand;
+use crate::zstd::{LogText, ZstdCommand};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -15,17 +16,19 @@ use std::path::Path;
 /// snapshots. Tool schemas live on the latest `request/header`.
 pub struct DshAnalyzer;
 
+const CAP: i64 = 64 * 1024 * 1024;
+
 impl DshAnalyzer {
     pub fn report(reference: &SessionRef) -> SessionReport {
         let path = Path::new(&reference.locator);
-        let Some(text) = DshLog::text(path) else {
+        let Some(log) = DshLog::text(path) else {
             return SessionReport::empty(reference.clone(), "Could not decompress the DSH log.");
         };
-        analyze(reference, &text)
+        analyze(reference, &log)
     }
 }
 
-fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
+fn analyze(reference: &SessionRef, log: &LogText) -> SessionReport {
     let mut version: Option<i64> = None;
     let mut standing: HashMap<SliceKind, i64> = HashMap::new();
     let mut transcript: HashMap<SliceKind, i64> = HashMap::new();
@@ -57,7 +60,7 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
     let mut in_turn = false;
     let mut open_preview = String::new();
 
-    for line in text.split('\n') {
+    for line in log.text.split('\n') {
         let Some(Value::Object(object)) = JsonFile::line_object(line) else {
             continue;
         };
@@ -554,6 +557,7 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
             "Compaction hid {pruned_ranges} ranges, {pruned_tokens} tokens estimated by the harness."
         ));
     }
+    notes.extend(log.notes(CAP));
     let mut report_reference = reference.clone();
     if report_reference.model.is_none() {
         if let Some(model) = &model {
@@ -589,7 +593,7 @@ fn analyze(reference: &SessionRef, text: &str) -> SessionReport {
         context_window,
         prompt_tokens,
         notes,
-        truncated: false,
+        truncated: log.truncated || log.partial,
     }
 }
 
@@ -612,81 +616,77 @@ pub struct DshLog;
 
 impl DshLog {
     /// Plain `.jsonl` is what the tests write. A `.zstd` log is inflated with the `zstd` binary.
-    pub fn text(path: &Path) -> Option<String> {
+    pub fn text(path: &Path) -> Option<LogText> {
         if path.extension().and_then(|ext| ext.to_str()) == Some("zstd") {
-            return ZstdCommand::inflate(path, false);
+            return ZstdCommand::inflate(path, CAP);
         }
-        let (text, _) = read_text(path, 64 * 1024 * 1024);
-        if text.is_empty() && !path.exists() {
-            return None;
-        }
-        Some(text)
-    }
-
-    /// The session row is the first line, so the library list stops there.
-    pub fn prefix(path: &Path) -> Option<String> {
-        if path.extension().and_then(|ext| ext.to_str()) == Some("zstd") {
-            return ZstdCommand::inflate(path, true);
-        }
-        DshLog::text(path)
+        plain_log(path, CAP)
     }
 
     /// The first session row, for the library list. Stops once cwd, depth, and a real user line are known.
     pub fn header(path: &Path) -> DshHeader {
-        let Some(text) = DshLog::prefix(path) else {
-            return DshHeader::default();
-        };
         let mut header = DshHeader::default();
-        for line in text.split('\n') {
-            let Some(Value::Object(object)) = JsonFile::line_object(line) else {
-                continue;
-            };
-            match object.get("type").and_then(Value::as_str).unwrap_or("") {
-                "session" => {
-                    header.version = int(object.get("version"));
-                    header.id = dsh_non_empty(object.get("id")).unwrap_or(header.id);
-                    if let Some(cwd) = object.get("cwd").and_then(Value::as_str) {
-                        header.cwd = cwd.to_string();
-                    }
-                    if let Some(millis) = int(object.get("createdAt")) {
-                        header.created = DateTime::<Utc>::from_timestamp_millis(millis);
-                    }
-                    header.subagent = int(object.get("delegationDepth")).unwrap_or(0) > 0;
-                    header.agent = dsh_non_empty(object.get("agentPreset"));
-                }
-                "request/context" => {
-                    let data = object.get("data").and_then(Value::as_object);
-                    if let Some(found) = dsh_non_empty(data.and_then(|data| data.get("model"))) {
-                        header.model = Some(found);
-                    }
-                }
-                "user/message" => {
-                    let data = object.get("data").and_then(Value::as_object);
-                    let source = data
-                        .and_then(|data| data.get("source"))
-                        .and_then(Value::as_object);
-                    if source
-                        .and_then(|source| source.get("kind"))
-                        .and_then(Value::as_str)
-                        == Some("user")
-                        && header.title.is_empty()
-                    {
-                        header.title =
-                            preview(&content_text(data.and_then(|data| data.get("content"))), 90);
-                    }
-                }
-                "turn/start" => header.has_turn = true,
-                _ => {}
+        if path.extension().and_then(|ext| ext.to_str()) == Some("zstd") {
+            if let Some(log) = ZstdCommand::inflate(path, HEAD) {
+                let _ = log.text.lines().all(|line| header.wants_more(line));
             }
-            if header.has_turn
-                && !header.title.is_empty()
-                && header.model.is_some()
-                && header.version.is_some()
-            {
-                break;
-            }
+        } else {
+            for_each_line(path, CAP, |line| header.wants_more(line));
         }
         header
+    }
+}
+
+/// The session row and the first turn, with the system prompt and the tool
+/// schemas before it.
+const HEAD: i64 = 1024 * 1024;
+
+impl DshHeader {
+    /// Takes one row. False once everything the library lists is known.
+    fn wants_more(&mut self, line: &str) -> bool {
+        let Some(Value::Object(object)) = JsonFile::line_object(line) else {
+            return true;
+        };
+        match object.get("type").and_then(Value::as_str).unwrap_or("") {
+            "session" => {
+                self.version = int(object.get("version"));
+                if let Some(id) = dsh_non_empty(object.get("id")) {
+                    self.id = id;
+                }
+                if let Some(cwd) = object.get("cwd").and_then(Value::as_str) {
+                    self.cwd = cwd.to_string();
+                }
+                if let Some(millis) = int(object.get("createdAt")) {
+                    self.created = DateTime::<Utc>::from_timestamp_millis(millis);
+                }
+                self.subagent = int(object.get("delegationDepth")).unwrap_or(0) > 0;
+                self.agent = dsh_non_empty(object.get("agentPreset"));
+            }
+            "request/context" => {
+                let data = object.get("data").and_then(Value::as_object);
+                if let Some(found) = dsh_non_empty(data.and_then(|data| data.get("model"))) {
+                    self.model = Some(found);
+                }
+            }
+            "user/message" => {
+                let data = object.get("data").and_then(Value::as_object);
+                let source = data
+                    .and_then(|data| data.get("source"))
+                    .and_then(Value::as_object);
+                if source
+                    .and_then(|source| source.get("kind"))
+                    .and_then(Value::as_str)
+                    == Some("user")
+                    && self.title.is_empty()
+                {
+                    self.title =
+                        preview(&content_text(data.and_then(|data| data.get("content"))), 90);
+                }
+            }
+            "turn/start" => self.has_turn = true,
+            _ => {}
+        }
+        !(self.has_turn && !self.title.is_empty() && self.model.is_some() && self.version.is_some())
     }
 }
 

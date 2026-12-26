@@ -324,7 +324,7 @@ fn span_text(ms: i64) -> String {
     }
 }
 
-/// Cheap facts the digest cache already holds, for every session.
+/// What the background measurement found, for every session.
 fn digest_facts(digest: Option<&Digest>) -> Vec<(String, String)> {
     let Some(digest) = digest else {
         return Vec::new();

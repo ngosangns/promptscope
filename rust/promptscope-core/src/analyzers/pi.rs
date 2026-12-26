@@ -204,7 +204,7 @@ impl PiAccumulator {
 
     fn report(&self, reference: &SessionRef) -> SessionReport {
         let mut notes = vec![
-            "Tokens marked ~ are byte/4. Input tokens, when present, come from the usage of the last assistant message (input + cache read).".to_string(),
+            "Tokens marked ~ are byte/4. Input tokens, when present, come from the usage of the last assistant message (input + cache read + cache write).".to_string(),
         ];
         if self.source == AgentSource::Omp && !self.saw_sections {
             notes.push("OMP does not store the system prompt text, only system-prompt-digest. The skill catalog and MCP are not in this file.".into());
@@ -349,11 +349,7 @@ impl PiAccumulator {
                 _ => None,
             });
         let usage = message.get("usage");
-        let prompt = usage
-            .map(|usage| {
-                count(usage.get("input")).unwrap_or(0) + count(usage.get("cacheRead")).unwrap_or(0)
-            })
-            .filter(|value| *value > 0);
+        let prompt = usage.map(prompt_size).filter(|value| *value > 0);
         let mut first = true;
 
         for part in parts {
@@ -680,9 +676,7 @@ impl PiAccumulator {
         let Some(usage) = message.get("usage") else {
             return;
         };
-        let input = count(usage.get("input")).unwrap_or(0);
-        let cache = count(usage.get("cacheRead")).unwrap_or(0);
-        let total = input + cache;
+        let total = prompt_size(usage);
         if total > 0 {
             self.prompt_tokens = Some(total);
         }
@@ -801,6 +795,15 @@ impl PiAccumulator {
         });
         self.in_turn = false;
     }
+}
+
+/// Fresh input, the prefix read from the cache and the prefix written to it are
+/// three parts of one prompt.
+fn prompt_size(usage: &Value) -> i64 {
+    ["input", "cacheRead", "cacheWrite"]
+        .into_iter()
+        .filter_map(|key| count(usage.get(key)))
+        .sum()
 }
 
 fn add(map: &mut HashMap<SliceKind, i64>, kind: SliceKind, bytes: i64) {
