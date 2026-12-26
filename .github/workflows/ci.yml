@@ -28,6 +28,14 @@ jobs:
         with:
           workspaces: rust
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Model-check formal/
+        run: formal/check.sh
+
       - name: Test updater
         working-directory: go
         run: go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./... && go test ./...
