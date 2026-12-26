@@ -207,11 +207,12 @@ pub(crate) fn summary(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWi
         ui::grouped(tools.len() as i64),
         match timed.iter().max() {
             Some(&slowest) => format!(
-                "tool calls (avg {}, slowest {})",
+                "{} (avg {}, slowest {})",
+                ui::noun(tools.len(), "tool call"),
                 took(timed.iter().sum::<i64>() / timed.len() as i64),
                 took(slowest),
             ),
-            None => "tool calls".to_string(),
+            None => ui::noun(tools.len(), "tool call"),
         },
     ));
     items.push((ui::grouped(failed as i64), "failed".to_string()));
@@ -625,7 +626,10 @@ fn context_tab(
     if points.len() < 3 {
         return Alert::info(
             "context-empty",
-            "This log records too few prompt sizes to chart. Grok, Pi, OMP, Devin and DSH record them.").small().into_any_element();
+            "This log records too few prompt sizes to chart: a chart needs at least three.",
+        )
+        .small()
+        .into_any_element();
     }
     let stride = points.len().div_ceil(POINTS);
     let data: Vec<(String, f64)> = points

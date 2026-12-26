@@ -117,6 +117,22 @@ fn stat(value: String, caption: impl Into<SharedString>, cx: &App) -> AnyElement
         .into_any_element()
 }
 
+/// Zero means nothing was measured, not that the prompt is empty.
+fn standing_stat(total: i64, cx: &App) -> AnyElement {
+    if total == 0 {
+        return stat(
+            "\u{2014}".into(),
+            "Not measured here. Open a session to see its prompt.",
+            cx,
+        );
+    }
+    stat(
+        ui::tokens(total),
+        format!("{}, summed over cached sessions", ui::exact_tokens(total)),
+        cx,
+    )
+}
+
 fn shown_caption(hide_noise: bool, hide_missing: bool) -> &'static str {
     match (hide_noise, hide_missing) {
         (true, true) => "Hidden: temporary, subagent, and missing workspaces",
@@ -154,8 +170,8 @@ fn overview_page(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>
             .sum();
         let skipped = if window.skipped > 0 {
             format!(
-                "{} empty CLI sessions skipped",
-                ui::grouped(window.skipped as i64)
+                "{} left out: empty or unreadable",
+                ui::plural(window.skipped as usize, "session")
             )
         } else {
             "All readable sessions".to_string()
@@ -176,18 +192,7 @@ fn overview_page(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>
                     ),
                     1,
                 )
-                .item(
-                    "Standing prompt",
-                    stat(
-                        ui::tokens(standing_total),
-                        format!(
-                            "{}, summed over cached sessions",
-                            ui::exact_tokens(standing_total)
-                        ),
-                        cx,
-                    ),
-                    1,
-                ),
+                .item("Standing prompt", standing_stat(standing_total, cx), 1),
         );
         let sources = &window.derived.agent_breakdown;
         if !sources.is_empty() {

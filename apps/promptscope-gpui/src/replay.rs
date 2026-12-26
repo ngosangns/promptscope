@@ -490,8 +490,10 @@ fn dot_tip(
     }
     if let Some(report) = report {
         lines.push(format!(
-            "{} turns · {} tool calls · {} failed",
-            report.turns, report.tools, report.failed
+            "{} · {} · {} failed",
+            ui::plural(report.turns.max(0) as usize, "turn"),
+            ui::plural(report.tools, "tool call"),
+            report.failed
         ));
     }
     lines.push(

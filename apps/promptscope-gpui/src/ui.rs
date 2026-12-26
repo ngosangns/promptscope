@@ -89,6 +89,15 @@ pub(crate) fn plural(count: usize, noun: &str) -> String {
     }
 }
 
+/// The noun alone, for a figure drawn on its own: `tool call`, `tool calls`.
+pub(crate) fn noun(count: usize, one: &str) -> String {
+    if count == 1 {
+        one.to_string()
+    } else {
+        format!("{one}s")
+    }
+}
+
 /// Estimated tokens for a byte size, in the compact form: `850`, `206.7k`, `13.3M`.
 /// The estimate is the report's own: four bytes per token.
 pub(crate) fn tokens(bytes: i64) -> String {
@@ -388,6 +397,8 @@ mod tests {
 
     #[test]
     fn counts_group_and_pluralize() {
+        assert_eq!(noun(1, "tool call"), "tool call");
+        assert_eq!(noun(2, "tool call"), "tool calls");
         assert_eq!(grouped(13_260_610), "13,260,610");
         assert_eq!(grouped(-1_200), "-1,200");
         assert_eq!(plural(1, "turn"), "1 turn");

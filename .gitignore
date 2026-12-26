@@ -7,3 +7,5 @@ DerivedData/
 rust/target/
 target-forge/
 formal/.tools/
+uat/.work/
+uat/__pycache__/
