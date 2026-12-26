@@ -338,12 +338,23 @@ fn window_notice_appears_once_on_a_terminal_in_the_installed_place() {
     let share = dir.path().join(".local/share/promptscope/bin");
     let binary = copy_binary(&share.join("promptscope-0.0.0-dev"));
     let run_pty = |home: &Path| {
+        let transcript = home.join("typescript.txt");
         let output = Command::new("/usr/bin/script")
-            .args(["-q", "/dev/null", binary.to_str().unwrap(), "version"])
+            .args([
+                "-q",
+                transcript.to_str().unwrap(),
+                binary.to_str().unwrap(),
+                "version",
+            ])
             .env("HOME", home)
             .output()
             .expect("script");
-        String::from_utf8_lossy(&output.stdout).into_owned()
+        assert!(
+            output.status.success(),
+            "script failed: {:?}",
+            output.status
+        );
+        std::fs::read_to_string(&transcript).unwrap_or_default()
     };
     let first = run_pty(dir.path());
     assert!(

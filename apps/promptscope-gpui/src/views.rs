@@ -177,7 +177,7 @@ fn rescan_button(window: &PromptscopeWindow, cx: &mut Context<PromptscopeWindow>
         .outline()
         .icon(IconName::RefreshCw)
         .label("Rescan")
-        .loading(window.busy)
+        .loading(window.jobs.scanning())
         .on_click(cx.listener(|this, _, _, cx| this.scan(cx)))
 }
 
@@ -805,7 +805,7 @@ fn session_notice(
     shown: usize,
     cx: &mut Context<PromptscopeWindow>,
 ) -> Option<Empty> {
-    if shown > 0 || (window.busy && window.sessions.is_empty()) {
+    if shown > 0 || (window.jobs.scanning() && window.sessions.is_empty()) {
         return None;
     }
     let query = window.query.trim();

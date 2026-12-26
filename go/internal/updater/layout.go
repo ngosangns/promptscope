@@ -277,31 +277,31 @@ func versionFromName(path string) (string, bool) {
 	return version, true
 }
 
+// pruneOldVersions removes the binaries, and the second names rotateIntoPlace
+// left, of every version not in keep.
 func pruneOldVersions(dir string, keep []string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
-	prefixes := []string{app.name + "-"}
+	// The companion first: its prefix starts with the command's.
+	var prefixes []string
 	if app.companion != "" {
 		prefixes = append(prefixes, app.companion+"-")
 	}
+	prefixes = append(prefixes, app.name+"-")
 	for _, entry := range entries {
 		name := entry.Name()
-		var version string
-		var matched bool
 		for _, prefix := range prefixes {
-			if cut, ok := strings.CutPrefix(name, prefix); ok {
-				version = cut
-				matched = true
-				break
+			cut, ok := strings.CutPrefix(name, prefix)
+			if !ok {
+				continue
 			}
-		}
-		if !matched {
-			continue
-		}
-		if _, ok := parseSemver(version); ok && !containsString(keep, version) {
-			_ = os.Remove(filepath.Join(dir, name))
+			version := strings.TrimSuffix(cut, ".previous")
+			if _, ok := parseSemver(version); ok && !containsString(keep, version) {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+			break
 		}
 	}
 }

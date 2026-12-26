@@ -1488,6 +1488,7 @@ fn sessions_without_a_clock_sort_last_then_by_id() {
             .unwrap()
     };
     assert!(position("tie-a") < position("tie-b"));
+    assert!(position("tie-b") < position("aa-none"));
     assert!(position("aa-none") < position("zz-none"));
 }
 

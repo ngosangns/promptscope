@@ -734,7 +734,7 @@ fn trailer_redaction_cases() {
         ("api-key=x", "api-key=***"),
         ("x-api-key: y", "x-api-key: ***"),
         ("token=\"\"", "token=\"\""),
-        ("x_token=abc", "x_token=abc"),
+        ("x_token=abc", "x_token=***"),
         ("xoxb-abcdefgh12345678", "***"),
         ("ghp_short", "ghp_short"),
         ("AKIAABCDEFGH12345678", "***"),

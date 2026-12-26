@@ -41,8 +41,7 @@ fn main() {
             else {
                 unreachable!("usage is an exit action")
             };
-            print!("{stdout}");
-            eprint!("{stderr}");
+            emit(&stdout, &stderr);
             std::process::exit(code);
         }
     };
@@ -57,12 +56,7 @@ fn main() {
             stdout,
             stderr,
         } => {
-            if !stdout.is_empty() {
-                print!("{stdout}");
-            }
-            if !stderr.is_empty() {
-                eprint!("{stderr}");
-            }
+            emit(&stdout, &stderr);
             log_debug!(
                 "main",
                 "exit code={code} stdout_bytes={} elapsed_ms={}",
@@ -81,6 +75,14 @@ fn main() {
             std::process::exit(code);
         }
     }
+}
+
+/// `print!` panics when the reader has gone, as in `promptscope … | head`.
+/// There is nobody left to tell, so the exit code stays the command's own.
+fn emit(stdout: &str, stderr: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(stdout.as_bytes()).and_then(|()| out.flush());
+    let _ = std::io::stderr().write_all(stderr.as_bytes());
 }
 
 /// Says once, in a terminal, how to add the window app. It covers the users
