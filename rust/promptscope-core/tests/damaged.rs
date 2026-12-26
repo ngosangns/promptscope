@@ -653,3 +653,47 @@ fn a_very_long_line_is_read_in_reasonable_time() {
     assert_eq!(lengths, [long.len(), 5]);
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
 }
+
+/// DSH writes `.zstd` and Codex may write `.zst`. They are read through the
+/// `zstd` program, which the machine running these tests must have.
+#[test]
+fn a_compressed_log_reads_like_the_plain_one_and_a_cut_one_is_refused() {
+    let lab = Lab::new();
+    lab.env();
+    let files = corpus(&lab);
+    let plain = sessions(&lab);
+    for (name, suffix) in [("session.v4.jsonl", "zstd"), ("rollout-1.jsonl", "zst")] {
+        let file = files
+            .iter()
+            .find(|file| file.ends_with(name) || file.to_string_lossy().ends_with(name))
+            .unwrap();
+        let before = owners(&plain, file);
+        let expected = figures(&before[0]);
+        let status = std::process::Command::new("zstd")
+            .args(["-q", "--rm"])
+            .arg(file)
+            .arg("-o")
+            .arg(format!("{}.{suffix}", file.display()))
+            .status()
+            .expect("zstd is installed");
+        assert!(status.success());
+        let packed = PathBuf::from(format!("{}.{suffix}", file.display()));
+        let all = sessions(&lab);
+        let after = all
+            .iter()
+            .find(|session| session.id == before[0].id)
+            .expect("still listed");
+        assert_eq!(after.title, before[0].title);
+        assert_eq!(figures(after), expected, "{name}");
+
+        let whole = std::fs::read(&packed).unwrap();
+        std::fs::write(&packed, &whole[..whole.len() / 2]).unwrap();
+        let cut = SessionAnalyzer::report(after);
+        assert!(
+            cut.transcript.is_empty() && !cut.notes.is_empty(),
+            "{name}: {:?}",
+            cut.notes
+        );
+        sessions(&lab);
+    }
+}
