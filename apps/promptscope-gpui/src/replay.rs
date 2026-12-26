@@ -183,6 +183,27 @@ pub struct ReplayReport {
     pub context_percent: Option<f64>,
 }
 
+/// Caches a session's report, dropping others once there are more than `limit`.
+pub fn keep_report(
+    reports: &mut HashMap<String, ReplayReport>,
+    id: String,
+    report: ReplayReport,
+    selected: Option<&str>,
+    limit: usize,
+) {
+    reports.insert(id.clone(), report);
+    while reports.len() > limit {
+        let Some(old) = reports
+            .keys()
+            .find(|key| **key != id && Some(key.as_str()) != selected)
+            .cloned()
+        else {
+            break;
+        };
+        reports.remove(&old);
+    }
+}
+
 impl ReplayReport {
     pub fn from_report(trail: &[Trail], analysis: &Analysis) -> Self {
         let tools: Vec<&Trail> = trail
@@ -1073,6 +1094,34 @@ fn ranked(title: &'static str, rows: impl Iterator<Item = (String, String)>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// formal/window/Window.tla `KeepShown`.
+    #[test]
+    fn the_report_cache_never_drops_the_new_or_the_shown_session() {
+        for round in 0..200 {
+            let mut reports = HashMap::new();
+            let mut shown: Option<String> = None;
+            for step in 0..40 {
+                let id = format!("s{round}-{step}");
+                keep_report(
+                    &mut reports,
+                    id.clone(),
+                    ReplayReport::default(),
+                    shown.as_deref(),
+                    3,
+                );
+                assert!(reports.len() <= 3);
+                assert!(reports.contains_key(&id), "the new report was dropped");
+                if let Some(shown) = &shown {
+                    assert!(reports.contains_key(shown), "the shown report was dropped");
+                }
+                // Every other step the user moves to the newest one.
+                if step % 2 == 0 {
+                    shown = Some(id);
+                }
+            }
+        }
+    }
 
     #[test]
     fn ranges_map_to_seconds_and_labels() {
