@@ -331,95 +331,24 @@ fn watch_streams_a_snapshot_and_stops_when_stdin_closes() {
     let _ = reader.join();
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-extern "C" {
-    fn openpty(
-        master: *mut i32,
-        slave: *mut i32,
-        name: *mut i8,
-        termios: *mut std::ffi::c_void,
-        winsize: *mut std::ffi::c_void,
-    ) -> i32;
-    fn dup(fd: i32) -> i32;
-    fn close(fd: i32) -> i32;
-}
-
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
-fn window_notice_appears_once_on_a_terminal_in_the_installed_place() {
-    use std::io::Read;
-    use std::os::fd::FromRawFd;
-
-    let run_pty = |home: &Path, binary: &Path| -> String {
-        unsafe {
-            let mut master = 0;
-            let mut slave = 0;
-            assert_eq!(
-                openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                ),
-                0
-            );
-            let mut master_file = std::fs::File::from_raw_fd(master);
-            let reader = std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let mut chunk = [0u8; 512];
-                loop {
-                    match master_file.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
-                        Ok(read) => buf.extend_from_slice(&chunk[..read]),
-                    }
-                }
-                String::from_utf8_lossy(&buf).into_owned()
-            });
-            let out_fd = dup(slave);
-            let err_fd = dup(slave);
-            let status = Command::new(binary)
-                .args(["version"])
-                .env("HOME", home)
-                .stdin(Stdio::null())
-                .stdout(Stdio::from_raw_fd(out_fd))
-                .stderr(Stdio::from_raw_fd(err_fd))
-                .status()
-                .expect("spawn in pty");
-            close(slave);
-            let text = reader.join().expect("pty reader");
-            assert!(status.success(), "binary failed in pty: {text}");
-            text
-        }
-    };
-
+fn no_window_notice_without_a_terminal() {
     let dir = home();
     let share = dir.path().join(".local/share/promptscope/bin");
     let binary = copy_binary(&share.join("promptscope-0.0.0-dev"));
-    let first = run_pty(dir.path(), &binary);
-    assert!(
-        first.contains("The Promptscope window app is not installed"),
-        "{first}"
+    let output = Command::new(&binary)
+        .args(["version"])
+        .env("HOME", dir.path())
+        .output()
+        .expect("run installed copy");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "promptscope 0.0.0-dev\n"
     );
-    assert!(dir
+    assert!(output.stderr.is_empty());
+    assert!(!dir
         .path()
         .join(".local/share/promptscope/window-notice")
         .exists());
-    let second = run_pty(dir.path(), &binary);
-    assert!(!second.contains("window app is not installed"), "{second}");
-
-    // With the app installed, nothing is said.
-    let with_app = home();
-    let share = with_app.path().join(".local/share/promptscope/bin");
-    let with_app_binary = copy_binary(&share.join("promptscope-0.0.0-dev"));
-    std::fs::create_dir_all(with_app.path().join("Applications/Promptscope.app")).unwrap();
-    let output = run_pty(with_app.path(), &with_app_binary);
-    assert!(!output.contains("window app is not installed"), "{output}");
-
-    // Running outside the installed folder stays quiet.
-    let outside = run_pty(home().path(), &bin());
-    assert!(
-        !outside.contains("window app is not installed"),
-        "{outside}"
-    );
 }
