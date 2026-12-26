@@ -54,8 +54,9 @@ def journeys(step, window_binary, cli_binary, root, workspace, shots):
     def rescan():
         app.send("overview")
         app.settle()
+        before = state()["scans"]
         app.click(*RESCAN)
-        app.settle(1)
+        app.wait(lambda: state()["scans"] > before, "the Rescan click to start a scan", 5)
         app.wait(lambda: not state()["busy"], "the rescan", 60)
 
     def open_session(ident, limit=30):

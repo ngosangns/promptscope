@@ -2373,6 +2373,8 @@ const DEV_COMMANDS: &[&str] = &[
 #[cfg(feature = "devtools")]
 struct PromptDevState<'a> {
     busy: bool,
+    /// Library scans started, so a driver can tell that its click started one.
+    scans: u64,
     sessions: usize,
     shown: usize,
     /// Shown sessions in the prompt totals, and what those add up to.
@@ -2409,6 +2411,7 @@ fn prompt_state_value(state: &PromptDevState<'_>) -> Value {
     let selection = state.selected.map(|id| json!({"id": id}));
     json!({
         "busy": state.busy,
+        "scans": state.scans,
         "sessions": state.sessions,
         "shown": state.shown,
         "measured": state.measured,
@@ -2725,6 +2728,7 @@ impl ns_ui::DevControl for PromptscopeWindow {
                 };
                 Ok(prompt_state_value(&PromptDevState {
                     busy: self.busy,
+                    scans: self.generation,
                     sessions: self.sessions.len(),
                     shown: self.shown.len(),
                     measured: self.derived.measured,
@@ -3097,6 +3101,7 @@ mod dev_contract_tests {
         let stamped = ns_ui::stamp_state(
             prompt_state_value(&PromptDevState {
                 busy: true,
+                scans: 1,
                 sessions: 8,
                 shown: 3,
                 measured: 2,
@@ -3126,6 +3131,7 @@ mod dev_contract_tests {
         let empty = ns_ui::stamp_state(
             prompt_state_value(&PromptDevState {
                 busy: false,
+                scans: 1,
                 sessions: 0,
                 shown: 0,
                 measured: 0,
