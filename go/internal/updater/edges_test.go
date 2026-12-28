@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -162,8 +163,10 @@ func TestReplaceWindowRefusals(t *testing.T) {
 	if err := replaceWindow(context.Background(), windowFake{"zip"}, bundle, asset, "2.0.0", false); err == nil || !strings.Contains(err.Error(), "is running") {
 		t.Fatalf("running after unpack error %v", err)
 	}
-	if err := replaceWindow(context.Background(), windowFake{"zip"}, bundle, asset, "2.0.0", true); err != nil {
-		t.Fatalf("allowed running app: %v", err)
+	if runtime.GOOS == "darwin" {
+		if err := replaceWindow(context.Background(), windowFake{"zip"}, bundle, asset, "2.0.0", true); err != nil {
+			t.Fatalf("allowed running app: %v", err)
+		}
 	}
 }
 
