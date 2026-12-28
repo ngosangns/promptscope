@@ -111,9 +111,9 @@ func findWindowAsset(document, version string) (*windowAsset, error) {
 
 // replaceWindow downloads, checks and swaps the app. The old one stays until
 // the new one is in place.
-func replaceWindow(ctx context.Context, transport ReleaseTransport, bundle string, asset *windowAsset, version string) error {
+func replaceWindow(ctx context.Context, transport ReleaseTransport, bundle string, asset *windowAsset, version string, replaceRunning bool) error {
 	running := fmt.Errorf("the %s app is running; quit it and run `%s update` again", windowDisplay, windowName)
-	if windowRunning(bundle) {
+	if !replaceRunning && windowRunning(bundle) {
 		return running
 	}
 	stage, err := os.MkdirTemp(filepath.Dir(bundle), "."+windowName+"-update-")
@@ -138,7 +138,7 @@ func replaceWindow(ctx context.Context, transport ReleaseTransport, bundle strin
 	if err := windowVerify(fresh); err != nil {
 		return fmt.Errorf("the signature of the downloaded app does not verify: %v", err)
 	}
-	if windowRunning(bundle) {
+	if !replaceRunning && windowRunning(bundle) {
 		return running
 	}
 	// One step, so an update that is killed leaves the old app or the new one.
@@ -189,7 +189,7 @@ func finishWindow(ctx context.Context, env updateEnv, flags updateFlags, transpo
 		}
 		return succeed(out, errOut, flags.json, r, human)
 	}
-	if err := replaceWindow(ctx, transport, bundle, asset, version); err != nil {
+	if err := replaceWindow(ctx, transport, bundle, asset, version, flags.replaceRunning); err != nil {
 		if !flags.json {
 			fmt.Fprintln(out, human)
 		}

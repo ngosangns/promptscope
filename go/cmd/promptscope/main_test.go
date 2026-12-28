@@ -18,7 +18,7 @@ func TestHelpAndVersionNeedNoUpdate(t *testing.T) {
 		if code := run(args, &out, &errOut); code != 0 {
 			t.Fatalf("%v: exit %d %s", args, code, errOut.String())
 		}
-		if !strings.Contains(out.String(), "promptscope update [--check] [--json] [--force]") || errOut.Len() != 0 {
+		if !strings.Contains(out.String(), "promptscope update [--check] [--json] [--force] [--replace-running-app]") || errOut.Len() != 0 {
 			t.Fatalf("%v: stdout %q stderr %q", args, out.String(), errOut.String())
 		}
 	}

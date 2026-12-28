@@ -270,7 +270,7 @@ fn version_and_schema() {
     assert_eq!(commands["skill install"]["destructive"], false);
     assert_eq!(
         commands["update"]["flags"],
-        json!(["--check", "--json", "--force"])
+        json!(["--check", "--json", "--force", "--replace-running-app"])
     );
     assert_eq!(commands["api"]["flags"], json!(["--json", "--provider"]));
     assert_eq!(

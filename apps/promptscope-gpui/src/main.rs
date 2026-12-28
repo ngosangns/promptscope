@@ -26,16 +26,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyWindowHandle, AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PromptButton,
-    PromptLevel, Render, ScrollHandle, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
+use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::list::{ListEvent, ListState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -275,6 +277,9 @@ struct PromptscopeWindow {
     generation: u64,
     update_text: String,
     update_ready: bool,
+    update_url: String,
+    /// The running app bundle's version, read once when the window opens.
+    version: String,
     settings_open: bool,
     /// The Replay screen is up instead of the overview, a workspace, or a session.
     replay_open: bool,
@@ -511,6 +516,8 @@ impl PromptscopeWindow {
             generation: 0,
             update_text: String::new(),
             update_ready: false,
+            update_url: String::new(),
+            version: settings::app_version(),
             settings_open: saved.settings_open,
             replay_open: false,
             replay_range: "24h".into(),
@@ -1250,6 +1257,9 @@ impl PromptscopeWindow {
     }
 
     fn check_update(&mut self, cx: &mut Context<Self>) {
+        if self.jobs.updating() {
+            return;
+        }
         self.jobs.set_updating(true);
         self.status = "Checking for updates".into();
         cx.notify();
@@ -1273,10 +1283,11 @@ impl PromptscopeWindow {
 
     /// Shows what an update check or install reported, as status text and a toast.
     fn finish_update(&mut self, raw: &str, cx: &mut Context<Self>) {
-        let report = ns_ui::parse_update("promptscope", embedded_json(raw));
+        let report = update_report(raw);
         self.status = report.text.clone();
         self.update_text = report.text.clone();
         self.update_ready = report.available;
+        self.update_url = report.url.clone();
         let text = report.text.clone();
         let note = if report.available {
             Notification::info(text)
@@ -1290,28 +1301,56 @@ impl PromptscopeWindow {
     }
 
     fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let detail = self.update_text.clone();
-        let receiver = window.prompt(
-            PromptLevel::Info,
-            "Install the new promptscope?",
-            Some(&detail),
-            &[PromptButton::ok("Install"), PromptButton::cancel("Cancel")],
-            cx,
-        );
+        if self.jobs.updating() {
+            return;
+        }
+        let detail = SharedString::from(format!(
+            "{}\n\nPromptscope updates the command and the app. Quit and reopen Promptscope to finish.",
+            self.update_text
+        ));
+        let this = cx.entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let ok = this.clone();
+            dialog
+                .title("Install the new promptscope?")
+                .description(
+                    div()
+                        .id("update-confirm-message")
+                        .max_h(px(200.))
+                        .overflow_y_scroll()
+                        .child(detail.clone()),
+                )
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text("Install")
+                        .ok_variant(ButtonVariant::Primary)
+                        .show_cancel(true),
+                )
+                .on_ok(move |_, _, cx| {
+                    ok.update(cx, |this, cx| this.run_install_update(cx));
+                    true
+                })
+        });
+    }
+
+    fn run_install_update(&mut self, cx: &mut Context<Self>) {
+        if self.jobs.updating() {
+            return;
+        }
+        self.jobs.set_updating(true);
+        self.status = "Installing update".into();
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let answer = receiver.await;
-            if answer != Ok(0) {
-                return;
-            }
-            this.update(cx, |this, cx| {
-                this.jobs.set_updating(true);
-                this.status = "Installing".into();
-                cx.notify();
-            })
-            .ok();
             let text = cx
                 .background_spawn(async {
-                    ns_ui::tool_output("promptscope", &["update".into(), "--json".into()])
+                    ns_ui::tool_output(
+                        "promptscope",
+                        &[
+                            "update".into(),
+                            "--json".into(),
+                            "--replace-running-app".into(),
+                        ],
+                    )
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -1365,6 +1404,53 @@ fn embedded_json(raw: &str) -> &str {
         (Some(from), Some(to)) if from < to => &raw[from..=to],
         _ => raw,
     }
+}
+
+/// An update report with install results spelled out. The updater's JSON keeps
+/// the running binary's version after installing, which `parse_update` would
+/// read as "newer than the latest release".
+fn update_report(raw: &str) -> ns_ui::UpdateReport {
+    let json = embedded_json(raw);
+    let mut report = ns_ui::parse_update("promptscope", json);
+    let Ok(value) = serde_json::from_str::<Value>(json) else {
+        return report;
+    };
+    if value.get("error").and_then(Value::as_str).is_some() {
+        return report;
+    }
+    let latest = value.get("latest").and_then(Value::as_str).unwrap_or("");
+    let current = value.get("current").and_then(Value::as_str).unwrap_or("");
+    if latest.is_empty() {
+        return report;
+    }
+    let available = value
+        .get("updateAvailable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let app_updated = value
+        .pointer("/app/updated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let installed = value
+        .get("installPath")
+        .and_then(Value::as_str)
+        .is_some_and(|path| path.ends_with(&format!("promptscope-{latest}")));
+    if !available && app_updated {
+        report.text =
+            format!("Updated Promptscope to {latest}. Quit and reopen Promptscope to finish.");
+    } else if !available && installed && latest != current {
+        report.text = format!("Updated promptscope to {latest}");
+    } else if available && current == latest {
+        let app_installed = value
+            .pointer("/app/installed")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !app_installed.is_empty() && app_installed != latest {
+            report.text =
+                format!("Promptscope {latest} is available (installed app {app_installed})");
+        }
+    }
+    report
 }
 
 fn apply_library(
@@ -1671,45 +1757,92 @@ impl PromptscopeWindow {
                 switch(light, Self::set_light),
             ));
 
+        let version = self.version.clone();
         let busy = self.jobs.updating();
+        let installing = busy && self.status.contains("Install");
         let ready = self.update_ready;
+        let checked = !self.update_text.is_empty();
+        let update_url = self.update_url.clone();
         let update_entity = entity.clone();
-        let status = if busy && self.status.contains("Install") {
+        let status = if installing {
             "Installing update…".to_string()
-        } else if busy && self.status.contains("Check") {
+        } else if busy {
             "Checking for updates…".to_string()
-        } else if self.update_text.is_empty() {
-            "Check whether promptscope is up to date.".to_string()
         } else {
             self.update_text.clone()
         };
-        let update = SettingGroup::new().title("Update").item(
-            SettingItem::new(
-                "promptscope",
-                SettingField::render(move |_, _, _| {
-                    let entity = update_entity.clone();
-                    Button::new("update")
-                        .small()
-                        .outline()
-                        .label(if ready {
-                            "Install update"
-                        } else {
-                            "Check for updates"
-                        })
-                        .loading(busy)
-                        .on_click(move |_, window, cx| {
-                            entity.update(cx, |this, cx| {
-                                if ready {
-                                    this.install_update(window, cx);
-                                } else {
-                                    this.check_update(cx);
-                                }
-                            });
-                        })
-                }),
-            )
-            .description(status),
-        );
+        let updates = SettingGroup::new()
+            .title("Updates")
+            .item(SettingItem::render(move |_, _, cx| {
+                let check = update_entity.clone();
+                let install = update_entity.clone();
+                let url = update_url.clone();
+                let status = status.clone();
+                v_flex()
+                    .w_full()
+                    .gap_2()
+                    .when(!checked && !busy, |column| {
+                        column.child(Alert::info(
+                            "update-hint",
+                            "Check whether promptscope is already up to date.",
+                        ))
+                    })
+                    .child(
+                        DescriptionList::vertical()
+                            .columns(1)
+                            .child(DescriptionItem::new("Installed").value(version.clone())),
+                    )
+                    .when(!status.is_empty(), |column| {
+                        column.child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(status),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                Button::new("check-update")
+                                    .small()
+                                    .outline()
+                                    .icon(IconName::RefreshCw)
+                                    .label("Check for updates")
+                                    .loading(busy && !installing)
+                                    .on_click(move |_, _, cx| {
+                                        check.update(cx, |this, cx| this.check_update(cx));
+                                    }),
+                            )
+                            .when(!url.is_empty(), |row| {
+                                row.child(
+                                    Button::new("open-release")
+                                        .small()
+                                        .outline()
+                                        .icon(IconName::ExternalLink)
+                                        .label("Open release page")
+                                        .on_click(move |_, _, _| ns_ui::open_url(&url)),
+                                )
+                            })
+                            .when(ready, |row| {
+                                row.child(
+                                    Button::new("install-update")
+                                        .small()
+                                        .primary()
+                                        .icon(IconName::Download)
+                                        .label("Install update")
+                                        .loading(installing)
+                                        .on_click(move |_, window, cx| {
+                                            install.update(cx, |this, cx| {
+                                                this.install_update(window, cx);
+                                            });
+                                        }),
+                                )
+                            }),
+                    )
+                    .text_color(cx.theme().foreground)
+            }));
         v_flex()
             .size_full()
             .min_h_0()
@@ -1749,9 +1882,9 @@ impl PromptscopeWindow {
                         .sidebar_width(px(160.))
                         .page(
                             SettingPage::new("General")
+                                .group(updates)
                                 .group(library)
-                                .group(app)
-                                .group(update),
+                                .group(app),
                         ),
                 ),
             )
@@ -3516,6 +3649,29 @@ mod time_filter {
         let report = ns_ui::parse_update("promptscope", crate::embedded_json(raw));
         assert_eq!(report.text, "GitHub request failed");
         assert_eq!(crate::embedded_json("not found"), "not found");
+    }
+
+    #[test]
+    fn an_install_result_says_what_was_updated() {
+        let app = crate::update_report(
+            "{\"current\":\"0.5.1\",\"latest\":\"0.6.0\",\"updateAvailable\":false,\"asset\":null,\"installPath\":\"/tmp/bin/promptscope-0.6.0\",\"app\":{\"path\":\"/tmp/Promptscope.app\",\"installed\":\"0.6.0\",\"updated\":true}}",
+        );
+        assert_eq!(
+            app.text,
+            "Updated Promptscope to 0.6.0. Quit and reopen Promptscope to finish."
+        );
+        assert!(!app.available);
+        let cli = crate::update_report(
+            "{\"current\":\"0.5.1\",\"latest\":\"0.6.0\",\"updateAvailable\":false,\"asset\":null,\"installPath\":\"/tmp/bin/promptscope-0.6.0\"}",
+        );
+        assert_eq!(cli.text, "Updated promptscope to 0.6.0");
+        let app_only = crate::update_report(
+            "{\"current\":\"0.6.0\",\"latest\":\"0.6.0\",\"updateAvailable\":true,\"asset\":null,\"installPath\":\"/tmp/bin/promptscope-0.6.0\",\"app\":{\"path\":\"/tmp/Promptscope.app\",\"installed\":\"0.5.1\",\"updated\":false}}",
+        );
+        assert_eq!(
+            app_only.text,
+            "Promptscope 0.6.0 is available (installed app 0.5.1)"
+        );
     }
 
     #[test]

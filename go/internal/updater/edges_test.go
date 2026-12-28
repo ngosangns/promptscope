@@ -131,18 +131,18 @@ func TestReplaceWindowRefusals(t *testing.T) {
 	}
 
 	bundle := base(t)
-	if err := replaceWindow(context.Background(), failingTransport{downloadErr: errors.New("offline")}, bundle, asset, "2.0.0"); err == nil || !strings.Contains(err.Error(), "offline") {
+	if err := replaceWindow(context.Background(), failingTransport{downloadErr: errors.New("offline")}, bundle, asset, "2.0.0", false); err == nil || !strings.Contains(err.Error(), "offline") {
 		t.Fatalf("download error %v", err)
 	}
 	windowUnpack = func(_, dir string) error {
 		writeWindow(t, filepath.Join(dir, windowDisplay+".app"), windowBundleID, "1.5.0")
 		return nil
 	}
-	if err := replaceWindow(context.Background(), windowFake{"zip"}, bundle, asset, "2.0.0"); err == nil || !strings.Contains(err.Error(), "does not hold") {
+	if err := replaceWindow(context.Background(), windowFake{"zip"}, bundle, asset, "2.0.0", false); err == nil || !strings.Contains(err.Error(), "does not hold") {
 		t.Fatalf("version mismatch error %v", err)
 	}
 	windowUnpack = func(_, dir string) error { return errors.New("ditto failed") }
-	if err := replaceWindow(context.Background(), windowFake{"zip"}, bundle, asset, "2.0.0"); err == nil || !strings.Contains(err.Error(), "cannot unpack") {
+	if err := replaceWindow(context.Background(), windowFake{"zip"}, bundle, asset, "2.0.0", false); err == nil || !strings.Contains(err.Error(), "cannot unpack") {
 		t.Fatalf("unpack error %v", err)
 	}
 	windowUnpack = func(_, dir string) error {
@@ -150,7 +150,7 @@ func TestReplaceWindowRefusals(t *testing.T) {
 		return nil
 	}
 	windowVerify = func(string) error { return errors.New("bad signature") }
-	if err := replaceWindow(context.Background(), windowFake{"zip"}, bundle, asset, "2.0.0"); err == nil || !strings.Contains(err.Error(), "does not verify") {
+	if err := replaceWindow(context.Background(), windowFake{"zip"}, bundle, asset, "2.0.0", false); err == nil || !strings.Contains(err.Error(), "does not verify") {
 		t.Fatalf("verify error %v", err)
 	}
 	windowVerify = func(string) error { return nil }
@@ -159,8 +159,11 @@ func TestReplaceWindowRefusals(t *testing.T) {
 		calls++
 		return calls > 1
 	}
-	if err := replaceWindow(context.Background(), windowFake{"zip"}, bundle, asset, "2.0.0"); err == nil || !strings.Contains(err.Error(), "is running") {
+	if err := replaceWindow(context.Background(), windowFake{"zip"}, bundle, asset, "2.0.0", false); err == nil || !strings.Contains(err.Error(), "is running") {
 		t.Fatalf("running after unpack error %v", err)
+	}
+	if err := replaceWindow(context.Background(), windowFake{"zip"}, bundle, asset, "2.0.0", true); err != nil {
+		t.Fatalf("allowed running app: %v", err)
 	}
 }
 
@@ -220,9 +223,12 @@ func TestParseUpdateArgsEdges(t *testing.T) {
 	if _, err := parseUpdateArgs([]string{"extra"}, usage); err == nil || err.Error() != usage {
 		t.Fatalf("positional %v", err)
 	}
-	flags, err := parseUpdateArgs([]string{"--force", "--check"}, usage)
-	if err != nil || !flags.force || !flags.check || flags.json {
+	flags, err := parseUpdateArgs([]string{"--force", "--check", "--replace-running-app"}, usage)
+	if err != nil || !flags.force || !flags.check || flags.json || !flags.replaceRunning {
 		t.Fatalf("flags %+v err %v", flags, err)
+	}
+	if _, err := parseUpdateArgs([]string{"--replace-running-app", "--replace-running-app"}, usage); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("duplicate replace-running-app %v", err)
 	}
 }
 

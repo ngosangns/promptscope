@@ -24,7 +24,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		fmt.Fprintln(stdout, `promptscope — self-update for the installed CLI
 
-usage: promptscope update [--check] [--json] [--force]
+usage: promptscope update [--check] [--json] [--force] [--replace-running-app]
 
 update installs the latest stable GitHub release of the darwin-arm64 CLI.
 Scan and report are the same binary after it is installed.`)

@@ -98,7 +98,7 @@ promptscope update --check
 promptscope update
 ```
 
-`promptscope update` only replaces a symlink created by that install. It checks the GitHub `sha256` digest of both the CLI and the updater, runs `--version` on the new build, then renames the file into place. It never overwrites a running inode. It never downgrades; `--force` installs the current version again. To go back to an older version, run the installer below with `NS_INSTALL_TAG=vX.Y.Z` in front of `bash`. `--json` prints the result as JSON. The updater only supports darwin-arm64. A `cargo run` build has no updater next to it and `update` fails with a message saying so.
+`promptscope update` only replaces a symlink created by that install. It checks the GitHub `sha256` digest of both the CLI and the updater, runs `--version` on the new build, then renames the file into place. It never overwrites a running inode. It never downgrades; `--force` installs the current version again. To go back to an older version, run the installer below with `NS_INSTALL_TAG=vX.Y.Z` in front of `bash`. `--json` prints the result as JSON. The updater only supports darwin-arm64. A `cargo run` build has no updater next to it and `update` fails with a message saying so. It refuses to replace a running `Promptscope.app`; the window passes `--replace-running-app` from Settings → Updates, which swaps the open app bundle, and asks you to quit and reopen it to use the new version.
 
 ## Window app (macOS, Apple silicon)
 
@@ -109,7 +109,7 @@ curl -fsSL https://raw.githubusercontent.com/ngosangns/promptscope/main/install.
 curl -fsSL https://raw.githubusercontent.com/ngosangns/promptscope/main/install.sh | bash -s -- --cli-only
 ```
 
-- **Update:** quit the app, then `promptscope update`. It updates the command and, when it is installed, the app.
+- **Update:** Settings → Updates in the app checks for and installs the latest release (the command and the app), then you quit and reopen Promptscope to use it. From a terminal, quit the app, then run `promptscope update`.
 - **Remove:** end the command with `bash -s -- --uninstall-app` (the app and its window settings) or `bash -s -- --uninstall` (the app and the command). Your promptscope data is kept.
 - **Not notarised:** the app is ad hoc signed and Apple has not checked it. macOS warns about files marked as downloaded (quarantine), which a browser does and `curl` does not, so the one-line install opens without the warning. A zip downloaded in a browser is blocked until you allow it in System Settings > Privacy & Security.
 
@@ -140,7 +140,7 @@ promptscope watch [--json] [--interval 2s] [--since ISO|30m] [--once]
 promptscope api [--json] [--provider ID]
 promptscope skill install [--dest DIR] [--json] [--dry-run]
 promptscope skill check [--dest DIR] [--json]
-promptscope update [--check] [--json] [--force]
+promptscope update [--check] [--json] [--force] [--replace-running-app]
 promptscope version [--json]
 promptscope schema [--json] [<command>]
 promptscope --version
@@ -259,7 +259,7 @@ Navigation:
 - **Sidebar**: a time filter, Overview (all sessions, sessions by agent, prompt components, skills and MCP servers from the cache, scan notes), Replay (the library played back over 6 h, 24 h or 7 d), Settings, then one row per workspace.
 - **Workspace page**: stats for the current filters, plus the session list with search and source tabs (All and one per agent). Enter in the search box moves the arrow keys to the list. Rescan is in the page header.
 - **Session page**: header (agent, last active, tokens, turns, reveal in Finder, copy, Details), previous/next session, then the tabs Conversation, Timeline, Context, Tool time and Events, with a filter for event kinds, failed events and turns. Below: Prompt breakdown with the tabs Standing, Skills, MCP, Tool cost and Notes.
-- **Settings**: hide temporary and subagent sessions, hide missing workspaces, close to tray, light appearance, and CLI updates. Escape closes it.
+- **Settings**: Updates (installed version, Check for updates, Install update, Open release page), hide temporary and subagent sessions, hide missing workspaces, close to tray, and light appearance. Escape closes it.
 
 In a narrow window the panes stack and the workspace page gets a Sessions / Overview toggle.
 

@@ -386,7 +386,7 @@ fn commands() -> Vec<CommandSpec> {
             summary: "downloads and installs the latest release",
             mutates: true,
             destructive: false,
-            flags: &["--check", "--json", "--force"],
+            flags: &["--check", "--json", "--force", "--replace-running-app"],
             schema_name: Some("update"),
         },
         CommandSpec {
@@ -550,7 +550,7 @@ usage: promptscope sessions list [--json] [--source S] [--since ISO|7d] [--cwd P
        promptscope report <id> | grok|kiro-ide|kiro-cli|omp|pi|devin|dsh|claude-code|codex|cursor|qoder-ide|qoder-cli <path> [--json] [--section NAME] [--summary] [--no-text] [--max-bytes N]
        promptscope watch [--json] [--interval 2s] [--since ISO|30m] [--once]
        promptscope api [--json] [--provider ID]
-       promptscope update [--check] [--json] [--force]
+       promptscope update [--check] [--json] [--force] [--replace-running-app]
        promptscope skill install [--dest DIR] [--json] [--dry-run]
        promptscope skill check [--dest DIR] [--json]
        promptscope version [--json]
@@ -626,6 +626,7 @@ const SKILL_HELP: &str = r#"usage: promptscope skill install [--dest DIR] [--jso
 install writes the embedded skill. The default directory is ~/.agents/skills/promptscope.
 check compares that directory with the embedded skill. Exit 8 is drift. Exit 3 means the directory is missing."#;
 
-const UPDATE_HELP: &str = r#"usage: promptscope update [--check] [--json] [--force]
+const UPDATE_HELP: &str = r#"usage: promptscope update [--check] [--json] [--force] [--replace-running-app]
 
-Downloads and installs the latest release. This command runs the updater next to the installed binary."#;
+Downloads and installs the latest release. This command runs the updater next to the installed binary.
+--replace-running-app lets the installed Promptscope window replace its own open app bundle; quit and reopen it to finish."#;

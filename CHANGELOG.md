@@ -2,6 +2,12 @@
 
 Older versions: https://github.com/ngosangns/promptscope/releases
 
+## 0.6.0
+
+- **Added:** Settings → Updates in the window shows the installed version, separate Check for updates and Install update buttons, and an Open release page link. Installing from the app replaces the open `Promptscope.app` as well as the command; quit and reopen Promptscope to use the new version.
+- **Fixed:** after an update installed, the window said the old version was newer than the latest release instead of what was installed.
+- **Fixed:** the window could start a second update check or install while one was still running.
+
 ## 0.5.1
 
 - **Changed:** the window's icons now come from Lucide.

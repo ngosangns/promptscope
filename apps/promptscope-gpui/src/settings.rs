@@ -60,6 +60,33 @@ impl AppSettings {
     }
 }
 
+/// The installed app's version from its bundle's Info.plist. Outside an `.app`
+/// bundle (or without the key) it is `dev`.
+pub fn app_version() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| version_from_exe(&exe))
+        .unwrap_or_else(|| "dev".to_string())
+}
+
+fn version_from_exe(exe: &Path) -> Option<String> {
+    let contents = exe.parent()?.parent()?;
+    if contents.file_name()? != "Contents" {
+        return None;
+    }
+    let plist = fs::read_to_string(contents.join("Info.plist")).ok()?;
+    plist_value(&plist, "CFBundleShortVersionString")
+}
+
+fn plist_value(plist: &str, key: &str) -> Option<String> {
+    let marker = format!("<key>{key}</key>");
+    let (_, rest) = plist.split_once(&marker)?;
+    let (_, after) = rest.split_once("<string>")?;
+    let (value, _) = after.split_once("</string>")?;
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 /// The folder under Application Support. A Dev window keeps its own, so it
 /// never rewrites the release app's files.
 pub fn data_dir() -> &'static str {
@@ -115,6 +142,44 @@ mod tests {
         assert!(!settings.close_to_tray);
         assert!(!settings.hide_missing_workspaces);
         assert!(!settings.light);
+    }
+
+    #[test]
+    fn app_version_reads_the_bundle_plist() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptscope-version-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let macos = dir.join("Promptscope.app/Contents/MacOS");
+        fs::create_dir_all(&macos).unwrap();
+        let exe = macos.join("promptscope-gpui");
+        fs::write(&exe, "").unwrap();
+        fs::write(
+            dir.join("Promptscope.app/Contents/Info.plist"),
+            "<dict><key>CFBundleShortVersionString</key><string>1.2.3</string></dict>",
+        )
+        .unwrap();
+        assert_eq!(version_from_exe(&exe).as_deref(), Some("1.2.3"));
+        assert_eq!(version_from_exe(&dir).as_deref(), None);
+        assert_eq!(
+            plist_value(
+                "<key>CFBundleShortVersionString</key><string>  </string>",
+                "CFBundleShortVersionString"
+            ),
+            None
+        );
+        assert_eq!(
+            plist_value(
+                "<key>Other</key><string>1</string>",
+                "CFBundleShortVersionString"
+            ),
+            None
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

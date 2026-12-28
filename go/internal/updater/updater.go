@@ -24,7 +24,7 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-const usageSuffix = "update [--check] [--json] [--force]"
+const usageSuffix = "update [--check] [--json] [--force] [--replace-running-app]"
 
 // Options configures Run.
 type Options struct {
@@ -135,9 +135,10 @@ type updateEnv struct {
 }
 
 type updateFlags struct {
-	check bool
-	json  bool
-	force bool
+	check          bool
+	json           bool
+	force          bool
+	replaceRunning bool
 }
 
 func runWith(
@@ -322,7 +323,9 @@ func parseUpdateArgs(args []string, usage string) (updateFlags, error) {
 			flags.json = true
 		case arg == "--force" && !flags.force:
 			flags.force = true
-		case arg == "--check" || arg == "--dry-run" || arg == "--json" || arg == "--force":
+		case arg == "--replace-running-app" && !flags.replaceRunning:
+			flags.replaceRunning = true
+		case arg == "--check" || arg == "--dry-run" || arg == "--json" || arg == "--force" || arg == "--replace-running-app":
 			return flags, fmt.Errorf("duplicate flag: %s", arg)
 		case strings.HasPrefix(arg, "-"):
 			return flags, fmt.Errorf("unknown flag: %s", arg)

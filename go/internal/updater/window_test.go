@@ -62,17 +62,19 @@ func TestWindowUpdate(t *testing.T) {
 		id        string // of the installed app, empty for none
 		running   bool
 		check     bool
+		allow     bool
 		digest    string
 		code      int
 		installed string
 		says      string
 	}{
-		{"updates", windowBundleID, false, false, good, 0, "2.0.0", "updated the"},
-		{"check only reports", windowBundleID, false, true, good, 0, "1.0.0", "is available (installed 1.0.0)"},
-		{"refuses a bad checksum", windowBundleID, false, false, bad, 1, "1.0.0", "sha256 mismatch"},
-		{"refuses a running app", windowBundleID, true, false, good, 1, "1.0.0", "is running"},
-		{"says how to add it", "", false, false, good, 0, "", "install.sh"},
-		{"leaves another app alone", "someone.else", false, false, good, 0, "", "install.sh"},
+		{"updates", windowBundleID, false, false, false, good, 0, "2.0.0", "updated the"},
+		{"check only reports", windowBundleID, false, true, false, good, 0, "1.0.0", "is available (installed 1.0.0)"},
+		{"refuses a bad checksum", windowBundleID, false, false, false, bad, 1, "1.0.0", "sha256 mismatch"},
+		{"refuses a running app", windowBundleID, true, false, false, good, 1, "1.0.0", "is running"},
+		{"updates a running app when allowed", windowBundleID, true, false, true, good, 0, "2.0.0", "updated the"},
+		{"says how to add it", "", false, false, false, good, 0, "", "install.sh"},
+		{"leaves another app alone", "someone.else", false, false, false, good, 0, "", "install.sh"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -83,7 +85,7 @@ func TestWindowUpdate(t *testing.T) {
 			windowRunning = func(string) bool { return c.running }
 			latest := "2.0.0"
 			var out, errOut bytes.Buffer
-			code := finishWindow(context.Background(), updateEnv{home: home}, updateFlags{check: c.check},
+			code := finishWindow(context.Background(), updateEnv{home: home}, updateFlags{check: c.check, replaceRunning: c.allow},
 				windowFake{"zip"}, windowDocument(c.digest), report{latest: &latest}, "done", &out, &errOut)
 			said := out.String() + errOut.String()
 			if code != c.code || !strings.Contains(said, c.says) {
@@ -145,7 +147,7 @@ func TestWindowIsNeverMissingDuringAnUpdate(t *testing.T) {
 		var err error
 		func() {
 			defer func() { _ = recover() }()
-			err = replaceWindow(context.Background(), windowFake{"zip"}, bundle, asset, "2.0.0")
+			err = replaceWindow(context.Background(), windowFake{"zip"}, bundle, asset, "2.0.0", false)
 		}()
 		if step.name == "a whole run" && err != nil {
 			t.Errorf("%s: %v", step.name, err)

@@ -16,7 +16,7 @@ REPO = os.path.dirname(HERE)
 # Points in the 1100x720 window.
 SEARCH = (760, 66)  # the search box on a workspace page
 RESCAN = (1042, 20)
-UPDATE = (1016, 537)  # Settings, "Check for updates"
+UPDATE = (507, 295)  # Settings, "Check for updates"
 
 
 def install(home, cli_binary):
