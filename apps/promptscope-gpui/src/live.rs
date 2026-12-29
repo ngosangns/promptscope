@@ -731,8 +731,18 @@ impl LiveCenter {
         if let Some((handle, view)) = self.main_open() {
             let show_settings = self.memory.borrow().settings_open;
             // Deferred: the view reads this entity, which is leased here.
+            let live = cx.entity();
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, cx| {
+                    // The tray watches this Mac, whatever machine is open. The
+                    // new view takes the session from the memory set above.
+                    if target.is_some() && view.read(cx).machine.is_some() {
+                        crate::open_machine(None, live.clone(), window, cx);
+                        if !quiet() {
+                            window.activate_window();
+                        }
+                        return;
+                    }
                     view.update(cx, |view, cx| {
                         if let Some(target) = &target {
                             view.open_live(target, cx);
