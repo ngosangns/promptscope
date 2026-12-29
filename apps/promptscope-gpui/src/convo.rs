@@ -486,19 +486,23 @@ pub(crate) fn header(
     }
 
     let open = window.details_open;
+    // Finder only sees this Mac.
+    let here = window.machine.is_none();
     let actions = h_flex()
         .gap_1()
-        .child(
-            Button::new("reveal")
-                .small()
-                .ghost()
-                .icon(IconName::FolderSearch)
-                .tooltip("Reveal transcript in Finder")
-                .on_click({
-                    let path = session.locator.clone();
-                    move |_, _, _| ns_ui::reveal(&path)
-                }),
-        )
+        .when(here, |row| {
+            row.child(
+                Button::new("reveal")
+                    .small()
+                    .ghost()
+                    .icon(IconName::FolderSearch)
+                    .tooltip("Reveal transcript in Finder")
+                    .on_click({
+                        let path = session.locator.clone();
+                        move |_, _, _| ns_ui::reveal(&path)
+                    }),
+            )
+        })
         .child(
             Button::new("copy")
                 .small()
@@ -544,14 +548,14 @@ pub(crate) fn header(
                 "d-workspace",
                 "Workspace",
                 workspace,
-                (!session.cwd.is_empty()).then(|| session.cwd.clone()),
+                (here && !session.cwd.is_empty()).then(|| session.cwd.clone()),
                 cx,
             ))
             .child(detail(
                 "d-path",
                 "Transcript",
                 session.locator.clone(),
-                Some(session.locator.clone()),
+                here.then(|| session.locator.clone()),
                 cx,
             ))
             .child(detail("d-id", "Session id", session.id.clone(), None, cx));

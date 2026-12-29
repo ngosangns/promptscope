@@ -2,6 +2,10 @@
 
 Older versions: https://github.com/ngosangns/promptscope/releases
 
+## Unreleased
+
+- **Added:** the window works on your other machines. Pick one at the top of the sidebar to read the sessions, the overview figures and every session page there, through your own SSH setup and the `promptscope` installed on it. Nothing is installed, no port is opened, and an unknown host key is refused.
+
 ## 0.6.0
 
 - **Added:** Settings → Updates in the window shows the installed version, separate Check for updates and Install update buttons, and an Open release page link. Installing from the app replaces the open `Promptscope.app` as well as the command; quit and reopen Promptscope to use the new version.

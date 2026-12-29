@@ -52,8 +52,8 @@ use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{
     ActiveTheme as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
-use promptscope_core::SessionRef;
-use scan::{Digest, Library, STANDING_LABELS, Session};
+use ns_ui::Machine;
+use scan::{Digest, Library, Reference, STANDING_LABELS, Session};
 use serde_json::Value;
 #[cfg(feature = "devtools")]
 use serde_json::json;
@@ -248,6 +248,10 @@ impl Derived {
 }
 
 struct PromptscopeWindow {
+    /// The machine this window reads, for life; None is this Mac. The tray and
+    /// the settings always belong to this Mac.
+    machine: Option<Machine>,
+    machines: Entity<ns_ui::MachinePicker>,
     sessions: Vec<Session>,
     digests: Digests,
     /// Sessions are still being measured in the background.
@@ -427,6 +431,31 @@ impl PromptscopeWindow {
         live: Entity<LiveCenter>,
         memory: Rc<RefCell<WindowMemory>>,
     ) -> Self {
+        Self::new_on(None, window, cx, live, memory)
+    }
+
+    fn new_on(
+        machine: Option<Machine>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        live: Entity<LiveCenter>,
+        memory: Rc<RefCell<WindowMemory>>,
+    ) -> Self {
+        let owner = cx.weak_entity();
+        let picker = ns_ui::MachinePicker::new(
+            scan::REMOTE,
+            machine.clone(),
+            window,
+            move |machine, window, cx| {
+                let live = owner.update(cx, |this, _| {
+                    this.remember();
+                    this.live.clone()
+                });
+                if let Ok(live) = live {
+                    open_machine(machine, live, window, cx);
+                }
+            },
+        );
         let saved = memory.borrow().clone();
         let query_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search title, path, id…"));
@@ -491,6 +520,8 @@ impl PromptscopeWindow {
             }
         });
         let mut window_state = Self {
+            machine,
+            machines: cx.new(|_| picker),
             sessions: Vec::new(),
             digests: Digests::default(),
             measuring: false,
@@ -794,13 +825,12 @@ impl PromptscopeWindow {
         let report_id = id;
         let locator = session.locator;
         let spawn_id = report_id.clone();
+        let machine = self.machine.clone();
         cx.spawn(async move |this, cx| {
             let raw = cx
                 .background_spawn(async move {
-                    ns_ui::tool_output(
-                        "promptscope",
-                        &["report".into(), spawn_id, locator, "--json".into()],
-                    )
+                    scan::promptscope(machine.as_ref(), &["report", &spawn_id, &locator, "--json"])
+                        .text()
                 })
                 .await;
             let (trail, analysis) = crate::parse_report(&raw);
@@ -982,18 +1012,33 @@ impl PromptscopeWindow {
         self.status = "Scanning".into();
         cx.notify();
         let home = ns_ui::home_dir();
+        let machine = self.machine.clone();
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move {
+                    if let Some(machine) = machine {
+                        // Its folders cannot be probed from here, so none count as gone.
+                        return scan::scan_remote(&machine).map(|found| (found, HashSet::new()));
+                    }
                     let library = scan::scan(&home);
                     let missing = missing_cwds(&library.sessions);
-                    (library, missing)
+                    Ok((library, missing))
                 })
                 .await;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
+                let loaded = match loaded {
+                    Ok(loaded) => loaded,
+                    Err(error) => {
+                        this.jobs.set_scanning(false);
+                        this.status = "Could not scan".into();
+                        this.notice_warning(&error, cx);
+                        cx.notify();
+                        return;
+                    }
+                };
                 this.missing = loaded.1;
                 apply_library(this, loaded.0, cx);
                 let found = this.sessions.len();
@@ -1019,8 +1064,8 @@ impl PromptscopeWindow {
     /// Measures what each session's requests carry, in the background: the
     /// sessions the library shows by default first, newest first. The totals
     /// follow as the measurements come in.
-    fn measure(&mut self, references: Vec<SessionRef>, cx: &mut Context<Self>) {
-        let mut left: Vec<(usize, SessionRef)> = references
+    fn measure(&mut self, references: Vec<Reference>, cx: &mut Context<Self>) {
+        let mut left: Vec<(usize, Reference)> = references
             .into_iter()
             .enumerate()
             .filter(|&(index, _)| self.digests.digest_of(index).is_none())
@@ -1032,18 +1077,26 @@ impl PromptscopeWindow {
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
             while !left.is_empty() {
-                let (rest, found) = cx
+                let (rest, found, lost) = cx
                     .background_spawn(async move {
                         let started = std::time::Instant::now();
                         let mut found = Vec::new();
+                        let mut lost = None;
                         while started.elapsed() < MEASURE_BATCH
                             && let Some((index, reference)) = left.pop()
                         {
-                            if let Some(digest) = scan::measure(&reference) {
-                                found.push((index, reference.id, digest));
+                            match scan::measure(&reference) {
+                                Ok(Some(digest)) => {
+                                    found.push((index, reference.id().to_string(), digest));
+                                }
+                                Ok(None) => {}
+                                Err(error) => {
+                                    lost = Some(error);
+                                    left.clear();
+                                }
                             }
                         }
-                        (left, found)
+                        (left, found, lost)
                     })
                     .await;
                 left = rest;
@@ -1056,6 +1109,9 @@ impl PromptscopeWindow {
                         this.digests.insert(index, id, digest);
                     }
                     this.measuring = !done;
+                    if let Some(error) = &lost {
+                        this.notice_warning(error, cx);
+                    }
                     this.derived.refresh_shown(
                         &this.sessions,
                         &this.digests,
@@ -1213,17 +1269,16 @@ impl PromptscopeWindow {
         let session_id = session.id.clone();
         let report_id = session.id;
         let locator = session.locator;
+        let machine = self.machine.clone();
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move {
-                    let text = ns_ui::tool_output(
-                        "promptscope",
-                        &["report".into(), report_id.clone(), locator.clone()],
-                    );
-                    let trajectory = ns_ui::tool_output(
-                        "promptscope",
-                        &["report".into(), report_id, locator, "--json".into()],
-                    );
+                    let read = |end: &[&str]| {
+                        let args = [&["report", &report_id, &locator], end].concat();
+                        scan::promptscope(machine.as_ref(), &args).text()
+                    };
+                    let text = read(&[]);
+                    let trajectory = read(&["--json"]);
                     let parsed = parse_report(&trajectory);
                     let failure = report_failure(&trajectory, &parsed.0);
                     (text, parsed, failure)
@@ -1451,6 +1506,29 @@ fn update_report(raw: &str) -> ns_ui::UpdateReport {
         }
     }
     report
+}
+
+/// Shows `machine` in the main window: a new view, so nothing of the old one
+/// can reach it. Only this Mac's view is remembered for the tray.
+pub(crate) fn open_machine(
+    machine: Option<Machine>,
+    live: Entity<LiveCenter>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    let title = ns_ui::window_title("Promptscope");
+    window.set_window_title(&match &machine {
+        Some(machine) => format!("{title} — {machine}"),
+        None => title.to_string(),
+    });
+    let memory = if machine.is_some() {
+        Rc::default()
+    } else {
+        live.read(cx).memory()
+    };
+    ns_ui::replace_view(window, cx, |window, cx| {
+        PromptscopeWindow::new_on(machine, window, cx, live, memory)
+    });
 }
 
 fn apply_library(
@@ -1699,7 +1777,13 @@ impl PromptscopeWindow {
         Sidebar::new("sidebar")
             .collapsible(false)
             .w(px(width))
-            .header(time)
+            .header(
+                v_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(self.machines.clone())
+                    .child(time),
+            )
             .child(SidebarGroup::new("Library").child(places))
             .child(SidebarGroup::new("Workspaces").child(rows))
     }
@@ -1917,8 +2001,9 @@ impl Render for PromptscopeWindow {
             views::page(self, &self.derived.source_counts, cx)
         };
         let meta = format!(
-            "{} on disk · {} shown · {} measured",
+            "{} on {} · {} shown · {} measured",
             self.sessions.len(),
+            self.machine.as_ref().map_or("disk", Machine::name),
             self.shown.len(),
             self.digests.len()
         );

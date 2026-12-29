@@ -254,6 +254,16 @@ cargo run --release                          # run from source
 
 The window's session library does not list Qoder sessions yet; the CLI does.
 
+### Other machines
+
+The picker at the top of the sidebar says which machine the window works on. It always starts on This Mac. **Add Machine…** takes an SSH alias or `user@host` and offers the aliases of `~/.ssh/config`.
+
+- It runs `/usr/bin/ssh` with your own config, keys, agent and known hosts. `ssh <machine>` must already work in Terminal without a password prompt, and its host key must be known: an unknown or changed key is refused, never accepted for you.
+- `promptscope` 0.5.1 or newer must be installed there. A missing or older one is refused with a message; nothing is installed or copied.
+- There is no server, no open port and no stored password. The list of names is `~/Library/Application Support/ns-apps/machines.json`, shared by Hearth, Synca, Promptscope and GN Drive.
+- What works there: the session list, the overview figures, Replay, and every session page. Nothing is written on that machine. A session is read when you open it, so transcripts do not get copied here.
+- What stays here: the tray and its popover, Settings, updates, and Reveal in Finder. Workspace folders that no longer exist there are not marked.
+
 Navigation:
 
 - **Sidebar**: a time filter, Overview (all sessions, sessions by agent, prompt components, skills and MCP servers from the cache, scan notes), Replay (the library played back over 6 h, 24 h or 7 d), Settings, then one row per workspace.
